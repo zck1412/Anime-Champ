@@ -284,8 +284,17 @@ local function queueTeleportReload()
 		local lp = game:GetService("Players").LocalPlayer or game:GetService("Players").PlayerAdded:Wait()
 		if not lp.Character then lp.CharacterAdded:Wait() end
 		task.wait(1.0)
+		local src = nil
 		if isfile and readfile and isfile("ACXStudio/autofarm_main.luau") then
-			local fn = loadstring(readfile("ACXStudio/autofarm_main.luau"))
+			src = readfile("ACXStudio/autofarm_main.luau")
+		else
+			local okH, body = pcall(function()
+				return game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/autofarm_main.luau")
+			end)
+			if okH and type(body) == "string" and #body > 100 then src = body end
+		end
+		if src then
+			local fn = loadstring(src)
 			if fn then pcall(fn) end
 		end
 	end)]])
