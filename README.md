@@ -5,7 +5,7 @@ Automation & QoL hub for **Anime Champions X** (100% F2P-safe, no tester remotes
 ## Quick Start
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/<your-username>/<your-repo>/main/autofarm_main.luau"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/autofarm_main.luau"))()
 ```
 
 ## Files
