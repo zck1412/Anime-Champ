@@ -483,12 +483,15 @@ local function isChestEligible(chestInst, allowKeyChests)
 	end
 	local keyId = chestInst:GetAttribute((ChestClaimants and ChestClaimants.KEY_ATTRIBUTE) or "LockKeyItemId")
 	if keyId ~= nil and tostring(keyId) ~= "" then
-		if not allowKeyChests then return false, chestId, true end
-		local snap = getDataSnapshot()
-		local cnt = (snap and snap.Items and snap.Items[keyId]) or 0
 		local freeAttr = chestInst:GetAttribute((ChestClaimants and ChestClaimants.FREE_ATTRIBUTE) or "LockFreeUserIds")
-		if not (ChestClaimants and ChestClaimants.opensFor and ChestClaimants.opensFor(freeAttr, LocalPlayer.UserId, cnt)) then
-			return false, chestId, true -- Anti-Robux Guard: NEVER open if opensFor is false
+		local isFreeForUser = freeAttr ~= nil and ChestClaimants and ChestClaimants.mayClaim and ChestClaimants.mayClaim(freeAttr, LocalPlayer.UserId)
+		if not isFreeForUser then
+			if not allowKeyChests then return false, chestId, true end
+			local snap = getDataSnapshot()
+			local cnt = (snap and snap.Items and snap.Items[keyId]) or 0
+			if not (ChestClaimants and ChestClaimants.opensFor and ChestClaimants.opensFor(freeAttr, LocalPlayer.UserId, cnt)) then
+				return false, chestId, true -- Anti-Robux Guard: NEVER open if opensFor is false
+			end
 		end
 	end
 	return true, chestId, (keyId ~= nil)
@@ -506,8 +509,9 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
 		local _, _, hrp = getCharacterParts()
 				local pos = findInstancePosition(inst)
 				if hrp and pos then
-					if statusLabel then statusLabel.Text = string.format("  Opening %sChest: %s", isKey and "Key " or "", tostring(cid)) end
+					if statusLabel then pcall(function() statusLabel.Text = string.format("  Opening %sChest: %s", isKey and "Key " or "", tostring(cid)) end) end
 					if (hrp.Position - pos).Magnitude > 14 then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.1) end
+					for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
 					pcall(function() openRemote:FireServer(cid) end)
 					opened = opened + 1
 					task.wait(0.25)
@@ -1902,13 +1906,12 @@ local function findNearestInstanceEnemy(originPos)
 		end
 	end
 	if bestM then return bestM, bestD end
-	for _, c in ipairs({ workspace, workspace:FindFirstChild("Maps") }) do
-		if c then
-			for _, inst in ipairs(c:GetDescendants()) do
-				if inst:IsA("Model") and isEnemyAlive(inst) then
-					local h = inst:FindFirstChild("HumanoidRootPart") or inst.PrimaryPart
-					if h then local d = (h.Position - originPos).Magnitude if d < bestD then bestD = d bestM = inst end end
-				end
+	for _, list in ipairs({ workspace:GetChildren(), workspace:FindFirstChild("Maps") and workspace.Maps:GetDescendants() or {} }) do
+		for _, inst in ipairs(list) do
+			local okE, alive = pcall(function() return inst:IsA("Model") and isEnemyAlive(inst) end)
+			if okE and alive then
+				local h = inst:FindFirstChild("HumanoidRootPart") or inst.PrimaryPart
+				if h then local d = (h.Position - originPos).Magnitude if d < bestD then bestD = d bestM = inst end end
 			end
 		end
 	end
@@ -2061,8 +2064,13 @@ local function stepAutoRaidAndStage(statusLabel)
 		if not state.pendingPostRunReturn then state.pendingPostRunReturn = true saveConfig() end
 	end
 	if gm == "raid" and state.autoRaid then
+		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
+			state.lastChestCheck = os.clock()
+			openEligibleChests("All", state.openKeyChests, statusLabel)
+		end
 		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
-		if handleRaidIntermission(statusLabel) or handleMatchResultsVote(statusLabel, raidVote) then return end
+		if handleRaidIntermission(statusLabel) then return end
+		if handleMatchResultsVote(statusLabel, raidVote) then return end
 		if state.raidAutoEngage then
 			local nw = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Defense_RequestNextWave")
 			if nw and (os.clock() - state.lastRaidAction) >= 3 then state.lastRaidAction = os.clock() pcall(function() nw:FireServer() end) end
@@ -2582,6 +2590,8 @@ do
 	createToggleRow(rR, "Auto-Engage Waves & TP", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.raidAutoEngage, THEME.green, function(v) state.raidAutoEngage=v end)
 	createToggleRow(rR, "Auto-Vote Boons (Priority)", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.autoVoteBoons, THEME.green, function(v) state.autoVoteBoons=v end)
 	createToggleRow(rR, "Auto-Ready Next Stage", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.autoReadyNextStage, THEME.green, function(v) state.autoReadyNextStage=v end)
+	createToggleRow(rR, "Auto Open Raid Chests", UDim2.fromOffset(8,152), UDim2.new(1,-16,0,30), state.autoOpenChests, THEME.green, function(v) state.autoOpenChests=v state.autoOpenChest=v end)
+	createToggleRow(rR, "Open Big / Key Chests", UDim2.fromOffset(8,188), UDim2.new(1,-16,0,30), state.openKeyChests, THEME.amber, function(v) state.openKeyChests=v end)
 
 	local boonsCard = createCard(bV, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0))
 	mkLbl(boonsCard, UDim2.fromOffset(10,6), UDim2.new(0.65,0,0,22), "Drag rows (or ^/v) to rank Boon Priority (#1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
