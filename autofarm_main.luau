@@ -17,7 +17,8 @@ do
 	local env = (getgenv and getgenv()) or _G
 	if type(env.__ACX_SHUTDOWN) == "function" then pcall(env.__ACX_SHUTDOWN) end
 end
-for _, c in ipairs({ gethui and gethui() or nil, game:GetService("CoreGui"), PlayerGui }) do
+local okH0, hui0 = pcall(function() return gethui and gethui() end)
+for _, c in ipairs({ PlayerGui, okH0 and hui0 or nil }) do
 	if c then local o = c:FindFirstChild(EXISTING_GUI_NAME) if o then o:Destroy() end end
 end
 
@@ -697,9 +698,14 @@ local function runOneSummon(statusLabel)
 	if not pullRemote then return end
 	local boosterArg = (state.summonBooster ~= "none") and state.summonBooster or nil
 	if boosterArg then local s = getDataSnapshot() if ((s and s.Items and s.Items[boosterArg]) or 0) <= 0 then boosterArg = nil end end
-	local ok, res = pcall(function() return pullRemote:InvokeServer(state.summonBanner, state.summonCount, boosterArg) end)
+	local ok, res = pcall(function()
+		if boosterArg then return pullRemote:InvokeServer(state.summonBanner, state.summonCount, boosterArg) end
+		return pullRemote:InvokeServer(state.summonBanner, state.summonCount)
+	end)
 	if not ok or type(res) ~= "table" then if statusLabel then statusLabel.Text = "  Summon failed" end return end
-	if not res.success then if statusLabel then statusLabel.Text = "  Summon: " .. tostring(res.reason or res.error or "stopped") end state.autoSummon = false return end
+	local pulls = res.champions or res.pulls or res.results or {}
+	local okPull = res.success or (type(pulls) == "table" and #pulls > 0)
+	if not okPull then if statusLabel then statusLabel.Text = "  Summon: " .. tostring(res.reason or res.error or "stopped") end state.autoSummon = false return end
 	if state.skipAnimation then dismissBannerCutsceneOverlay() end
 	local stopHit, pulled = nil, 0
 	for _, entry in ipairs(res.champions or res.pulls or res.results or {}) do
@@ -1137,14 +1143,100 @@ local function classifyObjective(text)
 	return "combat"
 end
 
+local function isQuestAllowedByFilter(qId)
+	if next(state.selectedQuestlines) == nil then return true end
+	local allowedNpcs, allowedMaps = {}, {}
+	local maps = workspace:FindFirstChild("Maps")
+	for key, enabled in pairs(state.selectedQuestlines) do
+		if enabled then
+			local mName, npcName = tostring(key):match("^([^:]+):(.+)$")
+			if mName and npcName then
+				allowedMaps[mName] = true
+				allowedNpcs[npcName:lower()] = true
+				local mFolder = maps and maps:FindFirstChild(mName)
+				local nf = mFolder and (mFolder:FindFirstChild("NPCs") or mFolder:FindFirstChild("Npcs"))
+				local npcMdl = nf and nf:FindFirstChild(npcName)
+				local nid = npcMdl and npcMdl:GetAttribute("NpcId")
+				if nid then allowedNpcs[tostring(nid):lower()] = true end
+			else
+				allowedNpcs[tostring(key):lower()] = true
+			end
+		end
+	end
+	if QuestsConfig and QuestsConfig.giverOf then
+		local okG, giver = pcall(QuestsConfig.giverOf, qId)
+		if okG and giver and allowedNpcs[tostring(giver):lower()] then return true end
+	end
+	if QuestsConfig and QuestsConfig.getAllLines then
+		local okL, lines = pcall(QuestsConfig.getAllLines)
+		if okL and type(lines) == "table" then
+			for _, ln in ipairs(lines) do
+				if type(ln.quests) == "table" then
+					local hasQ = false
+					for _, q in ipairs(ln.quests) do if q == qId then hasQ = true break end end
+					if hasQ then
+						if ln.defaultGiver and allowedNpcs[tostring(ln.defaultGiver):lower()] then return true end
+						if type(ln.givers) == "table" then
+							for _, g in ipairs(ln.givers) do if allowedNpcs[tostring(g):lower()] then return true end end
+						end
+						if ln.id and state.selectedQuestlines[ln.id] then return true end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
 local function parseQuestObjectives()
 	local list, allKws = {}, {}
+	local snap = getDataSnapshot()
+	local targetWorld = resolveWorldName(state.questMap)
+	if snap and snap.QuestProgress and QuestsConfig and QuestsConfig.getQuest and QuestLogic then
+		local ctx = QuestLogic.contextOf and QuestLogic.contextOf(snap)
+		for qId in pairs(snap.QuestProgress) do
+			if not isQuestAllowedByFilter(qId) then continue end
+			local isDaily = ((QuestsConfig.isDailyId and QuestsConfig.isDailyId(qId)) or tostring(qId):lower():find("daily")) ~= nil
+			if isDaily and not state.includeDailyQuests then continue end
+			local okW, qWorld = pcall(QuestsConfig.worldOf, qId)
+			if targetWorld ~= "All" and okW and qWorld and qWorld ~= targetWorld then continue end
+			local st = ctx and QuestLogic.getQuestState and QuestLogic.getQuestState(qId, ctx)
+			if st == "ready" or st == "ready_to_claim" or st == "complete" or st == "claimable" then
+				local okQ, qDef = pcall(QuestsConfig.getQuest, qId)
+				local kws = extractKeywords(qDef and qDef.displayName or qId)
+				table.insert(list, { questId = qId, isDaily = isDaily, heading = (qDef and qDef.displayName) or qId, headingKeywords = kws, text = "Turn in " .. qId, kind = "turn_in", keywords = kws })
+			elseif st == "in_progress" or not st then
+				local okQ, qDef = pcall(QuestsConfig.getQuest, qId)
+				if okQ and type(qDef) == "table" and type(qDef.objectives) == "table" then
+					for _, ob in ipairs(qDef.objectives) do
+						local k = tostring(ob.kind or "")
+						local mappedKind = (k == "kill" or k == "collect") and "combat" or (k == "meet" and "meet_npc" or (k == "mission" and "stage" or k))
+						local kws = {}
+						if ob.enemyId then kws[tostring(ob.enemyId):lower()] = true end
+						if ob.npcId then kws[tostring(ob.npcId):lower()] = true end
+						if ob.flagId then kws[tostring(ob.flagId):lower()] = true end
+						if type(ob.questItemIds) == "table" then for _, qi in ipairs(ob.questItemIds) do kws[tostring(qi):lower()] = true end end
+						if ob.goal then for kw in pairs(extractKeywords(ob.goal)) do kws[kw] = true end end
+						if next(kws) == nil and qDef.displayName then kws = extractKeywords(qDef.displayName) end
+						for kw in pairs(kws) do allKws[kw] = true end
+						table.insert(list, {
+							questId = qId, isDaily = isDaily, heading = qDef.displayName or qId,
+							headingKeywords = extractKeywords(qDef.displayName or ""), text = ob.goal or qDef.displayName or qId,
+							kind = mappedKind, keywords = kws, rawObjective = ob, worldId = qWorld,
+						})
+					end
+				end
+			end
+		end
+	end
+	if #list > 0 or next(state.selectedQuestlines) ~= nil then return list, allKws end
 	local hud = PlayerGui:FindFirstChild("HUD")
 	local rows = hud and hud:FindFirstChild("QuestTracker") and hud.QuestTracker:FindFirstChild("Rows")
 	if not rows then return list, allKws end
 	for _, row in ipairs(rows:GetChildren()) do
 		if row:IsA("GuiObject") and row.Visible then
 			local qId = row.Name
+			if not isQuestAllowedByFilter(qId) then continue end
 			local isDaily = ((QuestsConfig and QuestsConfig.isDailyId and QuestsConfig.isDailyId(qId)) or qId:lower():find("daily")) ~= nil
 			if isDaily and not state.includeDailyQuests then continue end
 			local heading, lines = "", row:FindFirstChild("Lines")
@@ -1284,6 +1376,7 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 		end
 	end
 
+	local hasEnemyFilter = next(state.selectedEnemies) ~= nil
 	local bQM, bQD, bQS, bSM, bSD = nil, math.huge, 0, nil, math.huge
 	for _, child in ipairs(candidates) do
 		if isModelInWorld(child, wn) then
@@ -1294,7 +1387,7 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 					local qs = getMatchScore(child.Name, qKws)
 					if qs > 0 and (qs > bQS or (qs == bQS and dist < bQD)) then bQS = qs bQD = dist bQM = child end
 				end
-				if state.selectedEnemies[child.Name] and dist < bSD then bSD = dist bSM = child end
+				if (not hasEnemyFilter or state.selectedEnemies[child.Name]) and dist < bSD then bSD = dist bSM = child end
 			end
 		end
 	end
@@ -1441,7 +1534,7 @@ local function runAutoGetQuests(statusLabel)
 		local snapQ = getDataSnapshot()
 		local clearedBosses = (snapQ and snapQ.ClearedBosses) or {}
 		local claimedLines = (snapQ and snapQ.ClaimedQuestlines) or {}
-		local unlockedWorlds = { hub=true, alien=true, pirate=clearedBosses.alien==true, ninja=clearedBosses.pirate==true, city=clearedBosses.ninja==true }
+		local unlockedWorlds = { hub=true, alien=true, pirate=clearedBosses.alien==true, ninja=clearedBosses.pirate==true, city=clearedBosses.ninja==true, ant=clearedBosses.city==true }
 		local npcs, hasF, targets = scanQuestNPCs(wm), next(state.selectedQuestlines) ~= nil, {}
 		for _, e in ipairs(npcs) do
 			if (not hasF or state.selectedQuestlines[e.key]) and (state.questMap ~= "All" or unlockedWorlds[e.mapName] ~= false) then
@@ -1495,6 +1588,7 @@ local function runAutoGetQuests(statusLabel)
 	state.isDoingQuestAction = false
 end
 
+local recordPreRunServer
 local function executeFullQuestObjective(obj, statusLabel)
 	local _, _, hrp = getCharacterParts()
 	if not hrp then return false end
@@ -1601,25 +1695,59 @@ local function executeFullQuestObjective(obj, statusLabel)
 			return true
 		end
 	elseif obj.kind == "find" then
+		local snap = getDataSnapshot()
+		local ctx = snap and QuestLogic and QuestLogic.contextOf and QuestLogic.contextOf(snap)
+		local wantedSet = {}
+		if obj.rawObjective and type(obj.rawObjective.questItemIds) == "table" then
+			for _, id in ipairs(obj.rawObjective.questItemIds) do wantedSet[tostring(id)] = true end
+		end
 		for _, qi in ipairs(CollectionService:GetTagged("QuestItem")) do
 			local qid = tostring(qi:GetAttribute("QuestItemId") or qi.Name)
-			if getMatchScore(qid, obj.keywords) > 0 then
+			local isWanted = (next(wantedSet) ~= nil and wantedSet[qid]) or (getMatchScore(qid, obj.keywords) > 0)
+			local alreadyFound = ctx and obj.questId and QuestLogic.spotFound and QuestLogic.spotFound(obj.questId, qid, ctx)
+			if isWanted and not alreadyFound then
 				local pos = findInstancePosition(qi)
 				if pos then
 					moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.15)
 					for _, pr in ipairs(qi:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
 					local fi = net and net:FindFirstChild("FindQuestItem")
+					local picked = false
 					if fi then
-						local okQ = obj.questId and pcall(function() return fi:InvokeServer(obj.questId) end)
-						if not okQ then pcall(function() fi:InvokeServer(qid) end) end
+						local okQ, rQ = false, false
+						if obj.questId then okQ, rQ = pcall(function() return fi:InvokeServer(obj.questId) end) end
+						if okQ and rQ then picked = true
+						else
+							local ok2, r2 = pcall(function() return fi:InvokeServer(qid) end)
+							if ok2 and r2 then picked = true end
+						end
 					end
-					task.wait(0.4) return true
+					if picked then task.wait(0.3) return true end
+					-- Guarding enemies present: engage nearest enemy within 65 studs so combat clears them
+					local nearE = getBestTarget(pos, nil, true)
+					if nearE then
+						local tH = nearE:FindFirstChild("HumanoidRootPart") or nearE.PrimaryPart
+						if tH and (tH.Position - pos).Magnitude <= 65 then
+							engageEnemyModel(nearE, tH)
+							if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then state.lastAbilityTime = os.clock() useChampionAbilities() end
+							task.wait(0.25)
+							return true
+						end
+					end
 				end
 			end
 		end
 		local pr, sc = findBestPromptInWorld(obj.keywords, nil)
 		if pr and sc > 0 then local pos = getPromptPosition(pr) if pos then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.15) triggerPrompt(pr) task.wait(0.4) return true end
 		elseif obj.actionBtn then clickGuiButton(obj.actionBtn) task.wait(1.0) return true end
+	elseif obj.kind == "flag" then
+		local flagId = obj.rawObjective and obj.rawObjective.flagId
+		local nearE = getBestTarget(hrp.Position, { veil=true, vessel=true, veil_vessel=true }, false)
+		if nearE then return false end
+		local pr, sc = findBestPromptInWorld(flagId and { [tostring(flagId):lower()] = true, veil = true, vessel = true } or obj.keywords, nil)
+		if pr and sc > 0 then
+			local pos = getPromptPosition(pr)
+			if pos then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.15) triggerPrompt(pr) task.wait(0.4) return true end
+		end
 	elseif obj.kind == "boss" then
 		if getBestTarget(hrp.Position, obj.keywords, false) then return false end
 		local tw = LocalPlayer:GetAttribute("OverworldWorldId") or "alien"
@@ -1642,7 +1770,7 @@ local function executeFullQuestObjective(obj, statusLabel)
 			if ClientLobbyService and ClientLobbyService.OpenMission then pcall(ClientLobbyService.OpenMission, mid) end
 			if net:FindFirstChild("Lobby_SetChosenMission") then pcall(function() net.Lobby_SetChosenMission:FireServer(mid) end) end
 			task.wait(0.25)
-			if ClientLobbyService and ClientLobbyService.ToggleReady then pcall(ClientLobbyService.ToggleReady)
+			if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 			elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 			if statusLabel then statusLabel.Text = "  Quest [Stage]: " .. tostring(mid) end
 			task.wait(1.0)
@@ -1744,7 +1872,7 @@ local function getStageMissionChoices()
 	return out
 end
 
-local function recordPreRunServer()
+recordPreRunServer = function()
 	state.preRunPlaceId, state.preRunJobId = game.PlaceId, game.JobId
 	saveConfig()
 end
@@ -1808,31 +1936,52 @@ local function engageWaveEnemy(target, statusLabel, prefix)
 end
 
 local function handleRaidIntermission(statusLabel)
+	local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
+	local UIG = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientUIService") and ClientServices.ClientUIService:FindFirstChild("UIGlobals"))
+	local uiState = (Fu and Fu.peek and UIG and UIG.RaidIntermission) and Fu.peek(UIG.RaidIntermission) or nil
 	local attr = LocalPlayer:GetAttribute("RaidIntermission")
-	if type(attr) ~= "string" or attr == "" then return false end
-	local net = ReplicatedStorage:FindFirstChild("Network")
-	if state.lastIntermissionVoted == attr then
-		if state.autoReadyNextStage and net and net:FindFirstChild("Raid_ReadyNextStage") then pcall(function() net.Raid_ReadyNextStage:FireServer() end) end
-		return true
+	local data, voteKey = nil, nil
+	if type(uiState) == "table" and next(uiState) ~= nil then
+		data = uiState
+		voteKey = tostring(data.nextStage or data.stage or data.startedAt or #((data.cards or data.options or data.choices) or {}))
+	elseif type(uiState) == "string" and uiState ~= "" then
+		local ok, dec = pcall(HttpService.JSONDecode, HttpService, uiState)
+		if ok and type(dec) == "table" then
+			data = dec
+			voteKey = tostring(data.nextStage or data.stage or data.startedAt or uiState)
+		end
+	elseif type(attr) == "string" and attr ~= "" then
+		local ok, dec = pcall(HttpService.JSONDecode, HttpService, attr)
+		if ok and type(dec) == "table" then
+			data = dec
+			voteKey = tostring(data.nextStage or data.stage or data.startedAt or attr)
+		end
 	end
-	local ok, data = pcall(HttpService.JSONDecode, HttpService, attr)
-	if not ok or type(data) ~= "table" then return false end
+	if not data then return false end
+	local net = ReplicatedStorage:FindFirstChild("Network")
+	local uidStr = tostring(LocalPlayer.UserId)
+	local alreadyVoted = (state.lastIntermissionVoted == voteKey) or (type(data.votes) == "table" and data.votes[uidStr] ~= nil) or (data.chosen ~= nil)
+	local alreadyReady = (type(data.ready) == "table" and data.ready[uidStr] == true)
 	local cards = data.cards or data.options or data.choices or {}
-	if state.autoVoteBoons and #cards > 0 then
+	if not alreadyVoted and state.autoVoteBoons and #cards > 0 then
 		local bestCid, bestRk, rankMap = nil, math.huge, {}
 		for i, id in ipairs(state.boonPriority) do rankMap[id] = i end
 		for _, c in ipairs(cards) do
-			local cid = type(c) == "table" and (c.id or c.boonId) or c
+			local cid = type(c) == "table" and (c.id or c.boonId or c.cardId) or c
 			local rk = rankMap[cid] or 999
 			if rk < bestRk then bestRk = rk bestCid = cid end
 		end
 		if bestCid and net and net:FindFirstChild("Raid_VoteCard") then
 			pcall(function() net.Raid_VoteCard:FireServer(bestCid) end)
-			state.lastIntermissionVoted = attr
-			if statusLabel then statusLabel.Text = "  Boon Voted: " .. tostring(bestCid) end
+			state.lastIntermissionVoted = voteKey
+			if statusLabel then pcall(function() statusLabel.Text = "  Boon Voted: " .. tostring(bestCid) end) end
 		end
 	end
-	if state.autoReadyNextStage and net and net:FindFirstChild("Raid_ReadyNextStage") then task.wait(0.25) pcall(function() net.Raid_ReadyNextStage:FireServer() end) end
+	if not alreadyReady and state.autoReadyNextStage and net and net:FindFirstChild("Raid_ReadyNextStage") then
+		task.wait(0.2)
+		pcall(function() net.Raid_ReadyNextStage:FireServer() end)
+		if statusLabel then pcall(function() statusLabel.Text = "  Raid: Ready Next Stage" end) end
+	end
 	return true
 end
 
@@ -1898,8 +2047,9 @@ local function handleMatchResultsVote(statusLabel, voteOverride)
 	if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 20 then return true end
 	state.matchVoteCastAt = os.clock()
 	local opt = voteOverride or state.afterMatchVote or "retry"
-	if ClientMatchResultsService and ClientMatchResultsService.SetVote then pcall(ClientMatchResultsService.SetVote, opt)
-	else local vr = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("MatchResults_SetVote") if vr then pcall(function() vr:FireServer(opt, true) end) end end
+	local vr = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("MatchResults_SetVote")
+	if vr then pcall(function() vr:FireServer(opt, true) end)
+	elseif ClientMatchResultsService and ClientMatchResultsService.SetVote then pcall(ClientMatchResultsService.SetVote, opt) end
 	if statusLabel then pcall(function() statusLabel.Text = "  Match Vote: " .. opt end) end
 	return true
 end
@@ -1911,7 +2061,8 @@ local function stepAutoRaidAndStage(statusLabel)
 		if not state.pendingPostRunReturn then state.pendingPostRunReturn = true saveConfig() end
 	end
 	if gm == "raid" and state.autoRaid then
-		if handleRaidIntermission(statusLabel) or handleMatchResultsVote(statusLabel) then return end
+		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
+		if handleRaidIntermission(statusLabel) or handleMatchResultsVote(statusLabel, raidVote) then return end
 		if state.raidAutoEngage then
 			local nw = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Defense_RequestNextWave")
 			if nw and (os.clock() - state.lastRaidAction) >= 3 then state.lastRaidAction = os.clock() pcall(function() nw:FireServer() end) end
@@ -1936,19 +2087,36 @@ local function stepAutoRaidAndStage(statusLabel)
 		if (os.clock() - state.lastRaidAction) < 3.5 then return end
 		state.lastRaidAction = os.clock()
 		local net = ReplicatedStorage:FindFirstChild("Network")
-		if state.autoRaid and state.raidAutoStart and net then
+		local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
+		if state.autoRaid and (state.raidAutoStart or true) and net then
 			recordPreRunServer()
-			local base = state.raidBaseId
-			if base == "offered" and RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
+			local candidates = {}
+			if state.raidBaseId == "offered" and RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
 				local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
-				base = (okP and pL and pL[1] and pL[1].baseId) or "marines"
+				if okP and type(pL) == "table" then
+					for _, pr in ipairs(pL) do if pr.baseId then table.insert(candidates, pr.baseId) end end
+				end
+			elseif state.raidBaseId and state.raidBaseId ~= "offered" then
+				table.insert(candidates, state.raidBaseId)
 			end
-			if net:FindFirstChild("Lobby_SetChosenChallenge") then pcall(function() net.Lobby_SetChosenChallenge:FireServer(base, state.raidTier) end) end
-			task.wait(0.25)
-			if ClientLobbyService and ClientLobbyService.ToggleReady then pcall(ClientLobbyService.ToggleReady)
+			if #candidates == 0 then table.insert(candidates, "marines") end
+			local chosenBase = candidates[1]
+			for _, bId in ipairs(candidates) do
+				chosenBase = bId
+				if ClientLobbyService and ClientLobbyService.SetChosenChallenge then
+					pcall(ClientLobbyService.SetChosenChallenge, bId, state.raidTier)
+				elseif net:FindFirstChild("Lobby_SetChosenChallenge") then
+					pcall(function() net.Lobby_SetChosenChallenge:FireServer(bId, state.raidTier) end)
+				end
+				task.wait(0.25)
+				local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
+				local blk = curLob and curLob.memberBlockReasons
+				if type(blk) ~= "table" or #blk == 0 then break end
+			end
+			if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 			elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
-			if statusLabel then statusLabel.Text = string.format("  [Raid] Queuing %s (T%d)", tostring(base), state.raidTier) end
-		elseif (state.autoStage or (state.fullAutoQuest and state.includeStageQuests)) and state.stageAutoStart and net then
+			if statusLabel then pcall(function() statusLabel.Text = string.format("  [Raid] Queuing %s (T%d)", tostring(chosenBase), state.raidTier) end) end
+		elseif (state.autoStage or (state.fullAutoQuest and state.includeStageQuests)) and (state.stageAutoStart or state.autoStage) and net then
 			local mId = state.autoStage and state.stageMissionId or nil
 			if not mId and QuestsConfig and QuestsConfig.getQuest then
 				local snap = getDataSnapshot()
@@ -1975,7 +2143,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				if ClientLobbyService and ClientLobbyService.OpenMission then pcall(ClientLobbyService.OpenMission, mId) end
 				if net:FindFirstChild("Lobby_SetChosenMission") then pcall(function() net.Lobby_SetChosenMission:FireServer(mId) end) end
 				task.wait(0.25)
-				if ClientLobbyService and ClientLobbyService.ToggleReady then pcall(ClientLobbyService.ToggleReady)
+				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = "  [Stage] Queuing " .. tostring(mId) end) end
 			end
@@ -2007,12 +2175,7 @@ local function mkLbl(parent, pos, size, text, col, sz, wrap, font, alignX)
 	return l
 end
 
-local parentGui = nil
-do
-	local okCG, cg = pcall(function() return game:GetService("CoreGui") end)
-	if okCG and cg then parentGui = cg end
-	if not parentGui then parentGui = (gethui and gethui()) or PlayerGui end
-end
+local parentGui = PlayerGui
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = EXISTING_GUI_NAME
 screenGui.ResetOnSpawn = false
