@@ -9,6 +9,13 @@ local CollectionService = game:GetService("CollectionService")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 
+do
+	local cfgFolder = ReplicatedStorage:FindFirstChild("Config")
+	if not (cfgFolder and cfgFolder:FindFirstChild("RaidRun")) then
+		return
+	end
+end
+
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
@@ -159,7 +166,7 @@ local state = {
 	running = true, activeTab = "Farm", farmSubTab = "Combat", raidsSubTab = "Raid",
 	autoFarm = false, autoClick = true, autoAbilities = false,
 	abilitySlots = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=false,[8]=false,[9]=false,[10]=false },
-	questPriority = false, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
+	questPriority = false, prioritizeOverworldBoss = true, hopForMiniBoss = false, lastServerHop = 0, scriptLoadedAt = os.clock(), visitedHopServers = {}, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
 	farmWorld = "Current", maxRange = 0, tweenSpeed = 90, offsetZ = 6, offsetY = 0, engageRange = 18,
 	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {},
 	activeTween = nil, currentTarget = nil, clickedTarget = nil,
@@ -195,7 +202,7 @@ local state = {
 -- Persistence & Auto-Execute on Teleport
 local CFG_FOLDER, CFG_PATH = "ACXStudio", "ACXStudio/config.json"
 local PERSIST_KEYS = {
-	"activeTab","farmSubTab","raidsSubTab","autoFarm","autoClick","autoAbilities","abilitySlots","questPriority","moveMode",
+	"activeTab","farmSubTab","raidsSubTab","autoFarm","autoClick","autoAbilities","abilitySlots","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
@@ -1355,12 +1362,53 @@ local function scanEnemyChoices()
 	return list
 end
 
+local function findLiveOverworldCampBoss(wn, candidates)
+	local list = candidates or collectEnemyModels()
+	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+		local campId = m:GetAttribute("CampId")
+		local isBossCamp = (campId == "spirit_user") or (m:GetAttribute("BossRespawnAt") ~= nil)
+		if isBossCamp and m:GetAttribute("CampStanding") == true and (wn == "All" or isModelInWorld(m, wn)) then
+			local mPos = findInstancePosition(m)
+			if mPos then
+				local bestExact, bestExactD = nil, 55
+				local bestNear, bestNearD = nil, 15
+				for _, child in ipairs(list) do
+					local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
+					if tH then
+						local d = (tH.Position - mPos).Magnitude
+						if campId and child.Name == campId and d < bestExactD then
+							bestExactD = d
+							bestExact = child
+						elseif d < bestNearD then
+							bestNearD = d
+							bestNear = child
+						end
+					end
+				end
+				local chosen = bestExact or bestNear
+				if chosen then
+					local cH = chosen:FindFirstChild("HumanoidRootPart") or chosen.PrimaryPart
+					return chosen, cH and cH.Position or mPos
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
 local function getBestTarget(originPos, overrideKeywords, allowFallback)
 	local maxR, wn = state.maxRange, resolveWorldName(state.farmWorld)
 	local _, qKws = parseQuestObjectives()
 	if overrideKeywords then qKws = overrideKeywords end
 	local hasQ, useQ = next(qKws) ~= nil, state.questPriority or (overrideKeywords ~= nil)
 	local candidates = collectEnemyModels()
+
+	if state.prioritizeOverworldBoss and not overrideKeywords then
+		local bossM, bPos = findLiveOverworldCampBoss(wn, candidates)
+		if bossM and bPos then
+			return bossM, (bPos - originPos).Magnitude, false, nil
+		end
+	end
 
 	if useQ and hasQ then
 		local camps = findMatchingSpawnCampPositions(qKws, wn)
@@ -1893,6 +1941,54 @@ local function returnToCustomServer(statusLabel)
 	saveConfig()
 	if statusLabel then statusLabel.Text = "  Returning to custom server..." end
 	pcall(function() TeleportService:TeleportToPlaceInstance(tpId, tjId, LocalPlayer) end)
+	return true
+end
+
+local function hopToNextPublicServer(statusLabel)
+	if (os.clock() - state.lastServerHop) < 12 then return false end
+	state.lastServerHop = os.clock()
+	state.visitedHopServers[game.JobId] = true
+	if statusLabel then pcall(function() statusLabel.Text = "  Server Hop: Finding server..." end) end
+	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", game.PlaceId)
+	local body = nil
+	local okH, resH = pcall(function() return game:HttpGet(url) end)
+	if okH and type(resH) == "string" and #resH > 10 then
+		body = resH
+	elseif type(request) == "function" or type(http_request) == "function" then
+		local reqFn = request or http_request
+		local okR, r = pcall(reqFn, { Url = url, Method = "GET" })
+		if okR and type(r) == "table" and type(r.Body) == "string" then body = r.Body end
+	end
+	local chosenId = nil
+	if body then
+		local okJ, data = pcall(HttpService.JSONDecode, HttpService, body)
+		if okJ and type(data) == "table" and type(data.data) == "table" then
+			local pool = {}
+			for _, srv in ipairs(data.data) do
+				if type(srv) == "table" and srv.id and srv.id ~= game.JobId and (srv.playing or 0) < (srv.maxPlayers or 999) and not state.visitedHopServers[srv.id] then
+					table.insert(pool, srv.id)
+				end
+			end
+			if #pool == 0 then
+				state.visitedHopServers = { [game.JobId] = true }
+				for _, srv in ipairs(data.data) do
+					if type(srv) == "table" and srv.id and srv.id ~= game.JobId and (srv.playing or 0) < (srv.maxPlayers or 999) then
+						table.insert(pool, srv.id)
+					end
+				end
+			end
+			if #pool > 0 then chosenId = pool[math.random(1, math.min(#pool, 10))] end
+		end
+	end
+	if state.autoExecuteOnTeleport then queueTeleportReload() end
+	saveConfig()
+	if chosenId then
+		if statusLabel then pcall(function() statusLabel.Text = "  Server Hop: Teleporting..." end) end
+		pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, chosenId, LocalPlayer) end)
+	else
+		if statusLabel then pcall(function() statusLabel.Text = "  Server Hop: Random Teleport..." end) end
+		pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+	end
 	return true
 end
 
@@ -2434,6 +2530,8 @@ do
 	createToggleRow(farmR, "Quest Priority Mode", UDim2.fromOffset(8,148), UDim2.new(1,-16,0,30), state.questPriority, THEME.amber, function(v) state.questPriority=v end)
 	createToggleRow(farmR, "Auto World Travel", UDim2.fromOffset(8,184), UDim2.new(1,-16,0,30), state.autoWorldTravel, THEME.green, function(v) state.autoWorldTravel=v end)
 	createToggleRow(farmR, "Retreat on Stop", UDim2.fromOffset(8,220), UDim2.new(1,-16,0,30), state.autoRetreatOnStop, THEME.green, function(v) state.autoRetreatOnStop=v end)
+	createToggleRow(farmR, "Pior Spirit User", UDim2.fromOffset(8,256), UDim2.new(1,-16,0,30), state.prioritizeOverworldBoss, THEME.amber, function(v) state.prioritizeOverworldBoss=v end)
+	createToggleRow(farmR, "Server Hop (Spirit User)", UDim2.fromOffset(8,292), UDim2.new(1,-16,0,30), state.hopForMiniBoss, THEME.purple, function(v) state.hopForMiniBoss=v end)
 
 	local bL, bR = createCard(fBossV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(fBossV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createStateButton(bL, "Auto Overworld Boss", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoBoss", function(on) if not on then cancelActiveTween() retreatUnits() statusBadge.Text="  Idle" end end)
@@ -2768,9 +2866,24 @@ task.spawn(function()
 						end
 					end
 					if not skipCombat then
-						if state.autoFarm and state.autoWorldTravel then ensureWorldTravel(resolveWorldName(state.farmWorld), statusBadge) end
+						local wn = resolveWorldName(state.farmWorld)
+						if state.autoFarm and state.autoWorldTravel then ensureWorldTravel(wn, statusBadge) end
 						local target, isQ, campF = state.currentTarget, false, nil
-						if not isEnemyAlive(target) then
+						local liveMiniBoss = nil
+						if (state.prioritizeOverworldBoss or state.hopForMiniBoss) and state.autoFarm and not state.fullAutoQuest then
+							liveMiniBoss = findLiveOverworldCampBoss(wn)
+							if liveMiniBoss then
+								state.sawMiniBossAt = os.clock()
+								if target ~= liveMiniBoss then target = nil end
+							elseif state.hopForMiniBoss and (os.clock() - state.scriptLoadedAt) >= 6 then
+								if not state.sawMiniBossAt or (os.clock() - state.sawMiniBossAt) >= 6.5 then
+									openEligibleChests(wn, state.openKeyChests, statusBadge)
+									scanAndCollectFieldDrops()
+									if hopToNextPublicServer(statusBadge) then skipCombat = true end
+								end
+							end
+						end
+						if not skipCombat and not isEnemyAlive(target) then
 							state.currentTarget = nil state.clickedTarget = nil
 							target, _, isQ, campF = getBestTarget(hrp.Position, activeQKws, (not state.fullAutoQuest) or state.autoFarm)
 							state.currentTarget = target
