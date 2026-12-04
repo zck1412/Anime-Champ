@@ -80,9 +80,9 @@ local function getLocalPlayerEcsEntity()
 end
 
 local function scanEcsUnits()
-	local hostiles, champions, packByModel = {}, {}, {}
+	local hostiles, champions, packByModel, sealedHostiles = {}, {}, {}, {}
 	if not ECS.world or not ECS.Components or not ECS.Components.CharacterModel or not ECS.Components.Team then
-		return hostiles, champions, packByModel
+		return hostiles, champions, packByModel, sealedHostiles
 	end
 	local lpEnt = getLocalPlayerEcsEntity()
 	for e, mdl in ECS.world:query(ECS.Components.CharacterModel):with(ECS.Components.Team) do
@@ -93,12 +93,14 @@ local function scanEcsUnits()
 			if targetable and not sealed then
 				hostiles[mdl] = e
 				if ECS.Packs and ECS.Packs.packOf then packByModel[mdl] = ECS.Packs.packOf(e) end
+			else
+				sealedHostiles[mdl] = true
 			end
 		else
 			champions[mdl] = e
 		end
 	end
-	return hostiles, champions, packByModel
+	return hostiles, champions, packByModel, sealedHostiles
 end
 
 -- Exclude all Champion models (your own & other players') from enemy & drop targeting
@@ -544,6 +546,12 @@ local function getEquippedSet(snap)
 	return s
 end
 
+local function getChampTrait(ch, slot)
+	local traits = ch and ch.traits
+	if type(traits) ~= "table" then return nil end
+	return traits[tostring(slot)] or traits[slot]
+end
+
 local function getChampionChoices()
 	local snap = getDataSnapshot()
 	if not snap or not snap.Champions then return {} end
@@ -556,7 +564,7 @@ local function getChampionChoices()
 		if ch.locked then table.insert(tags, "LOCK") end
 		if ch.shiny then table.insert(tags, "SHINY") end
 		local tStr = #tags > 0 and (" [" .. table.concat(tags, ",") .. "]") or ""
-		table.insert(out, { label = string.format("%s Lv.%d %d* (%s)%s [%s/%s]", nm, lvl, ch.stars or 0, rar, tStr, tostring((ch.traits and ch.traits[1]) or "-"), tostring((ch.traits and ch.traits[2]) or "-")), value = uid, level = lvl })
+		table.insert(out, { label = string.format("%s Lv.%d %d* (%s)%s [%s/%s]", nm, lvl, ch.stars or 0, rar, tStr, tostring(getChampTrait(ch, 1) or "-"), tostring(getChampTrait(ch, 2) or "-")), value = uid, level = lvl })
 	end
 	table.sort(out, function(a, b) return a.level ~= b.level and a.level > b.level or a.label < b.label end)
 	return out
@@ -744,7 +752,7 @@ local function runTraitRerollStep(statusLabel)
 	end
 	local traits = ch.traits or {}
 	local function kept(s)
-		local tr = traits[s]
+		local tr = getChampTrait(ch, s)
 		if tr and state.targetTraits[tr] then return true end
 		if tr and state.traitSafetyGuard and TraitDefs and TraitDefs.get then
 			local def = TraitDefs.get(tr)
@@ -754,7 +762,7 @@ local function runTraitRerollStep(statusLabel)
 	end
 	local slotToRoll
 	if state.traitSlot == 1 or state.traitSlot == 2 then
-		if kept(state.traitSlot) then if statusLabel then statusLabel.Text = string.format("  Traits: Slot %d kept (%s)", state.traitSlot, tostring(traits[state.traitSlot])) end state.autoTraitReroll = false return end
+		if kept(state.traitSlot) then if statusLabel then statusLabel.Text = string.format("  Traits: Slot %d kept (%s)", state.traitSlot, tostring(getChampTrait(ch, state.traitSlot))) end state.autoTraitReroll = false return end
 		slotToRoll = state.traitSlot
 	else
 		if not kept(1) then slotToRoll = 1 elseif not kept(2) then slotToRoll = 2
@@ -1332,13 +1340,15 @@ end
 
 local function collectEnemyModels()
 	local seen, out = {}, {}
-	local hostiles = scanEcsUnits()
+	local hostiles, _, _, sealedHostiles = scanEcsUnits()
 	for mdl in pairs(hostiles) do
 		if isEnemyAlive(mdl) and not seen[mdl] then seen[mdl] = true table.insert(out, mdl) end
 	end
-	for _, child in ipairs(workspace:GetChildren()) do
-		if child:IsA("Model") and not seen[child] and isEnemyAlive(child) then
-			seen[child] = true table.insert(out, child)
+	if next(hostiles) == nil then
+		for _, child in ipairs(workspace:GetChildren()) do
+			if child:IsA("Model") and not seen[child] and not sealedHostiles[child] and isEnemyAlive(child) then
+				seen[child] = true table.insert(out, child)
+			end
 		end
 	end
 	return out
@@ -1445,6 +1455,17 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 	end
 	if useQ and bQM then return bQM, bQD, true, nil end
 	if allowFallback == false then return nil, math.huge, false, nil end
+	if not bSM and maxR > 0 then
+		for _, child in ipairs(candidates) do
+			if isModelInWorld(child, wn) then
+				local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
+				if tH and (not hasEnemyFilter or state.selectedEnemies[child.Name]) then
+					local dist = (tH.Position - originPos).Magnitude
+					if dist < bSD then bSD = dist bSM = child end
+				end
+			end
+		end
+	end
 	return bSM, bSD, false, nil
 end
 
@@ -2256,17 +2277,30 @@ local function stepAutoRaidAndStage(statusLabel)
 end
 
 -- ============================================================================
--- SLEEK 9-TAB HORIZONTAL UI
+-- ZCK HUB: MACOS TRANSLUCENT 9-TAB HORIZONTAL UI
 -- ============================================================================
 local THEME = {
-	bg = Color3.fromRGB(14, 16, 22), sidebar = Color3.fromRGB(20, 23, 31), card = Color3.fromRGB(26, 30, 40),
-	control = Color3.fromRGB(35, 40, 53), border = Color3.fromRGB(52, 60, 78), accent = Color3.fromRGB(59, 130, 246),
-	green = Color3.fromRGB(34, 150, 88), red = Color3.fromRGB(190, 58, 62), amber = Color3.fromRGB(205, 130, 40),
-	purple = Color3.fromRGB(139, 92, 246), text = Color3.fromRGB(238, 242, 250), muted = Color3.fromRGB(148, 158, 178),
+	bg = Color3.fromRGB(18, 20, 27), sidebar = Color3.fromRGB(24, 27, 36), card = Color3.fromRGB(30, 34, 46),
+	control = Color3.fromRGB(44, 49, 64), controlHover = Color3.fromRGB(56, 63, 82),
+	border = Color3.fromRGB(255, 255, 255), accent = Color3.fromRGB(10, 132, 255), accentSoft = Color3.fromRGB(45, 156, 255),
+	green = Color3.fromRGB(40, 200, 64), red = Color3.fromRGB(255, 95, 87), amber = Color3.fromRGB(254, 188, 46),
+	purple = Color3.fromRGB(175, 122, 255), text = Color3.fromRGB(244, 246, 252), muted = Color3.fromRGB(152, 162, 182),
 }
 
-local function addCorner(inst, r) Instance.new("UICorner", inst).CornerRadius = UDim.new(0, r or 6) return inst end
-local function addStroke(inst, c) local s = Instance.new("UIStroke", inst) s.Color = c or THEME.border s.Thickness = 1 return s end
+local function addCorner(inst, r) Instance.new("UICorner", inst).CornerRadius = UDim.new(0, r or 8) return inst end
+local function addStroke(inst, c, trans)
+	local s = Instance.new("UIStroke", inst)
+	s.Color = c or THEME.border
+	s.Transparency = trans ~= nil and trans or 0.88
+	s.Thickness = 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	return s
+end
+local function uiTween(inst, dur, props)
+	local tw = TweenService:Create(inst, TweenInfo.new(dur or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
 local function mkLbl(parent, pos, size, text, col, sz, wrap, font, alignX)
 	local l = Instance.new("TextLabel")
 	l.Position, l.Size, l.BackgroundTransparency = pos, size, 1
@@ -2280,88 +2314,118 @@ local function mkLbl(parent, pos, size, text, col, sz, wrap, font, alignX)
 end
 
 local parentGui = PlayerGui
+do
+	local okCG, cg = pcall(function() return game:GetService("CoreGui") end)
+	if okCG and cg then parentGui = cg
+	else
+		local okH, hui = pcall(function() return gethui and gethui() end)
+		if okH and hui then parentGui = hui end
+	end
+end
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = EXISTING_GUI_NAME
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 if not pcall(function() screenGui.Parent = parentGui end) or not screenGui.Parent then screenGui.Parent = PlayerGui end
 
-local WINDOW_W, WINDOW_H = 650, 382
+local WINDOW_W, WINDOW_H = 664, 392
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
 mainFrame.Size, mainFrame.Position = UDim2.fromOffset(WINDOW_W, WINDOW_H), UDim2.new(0.5, -WINDOW_W * 0.5, 0.5, -WINDOW_H * 0.5)
-mainFrame.BackgroundColor3, mainFrame.BorderSizePixel, mainFrame.Parent = THEME.bg, 0, screenGui
-addCorner(mainFrame, 10) addStroke(mainFrame)
+mainFrame.BackgroundColor3, mainFrame.BackgroundTransparency, mainFrame.BorderSizePixel, mainFrame.ClipsDescendants, mainFrame.Parent = THEME.bg, 0.16, 0, true, screenGui
+addCorner(mainFrame, 14) addStroke(mainFrame, THEME.border, 0.84)
+do
+	local grad = Instance.new("UIGradient", mainFrame)
+	grad.Color = ColorSequence.new(Color3.fromRGB(32, 36, 48), Color3.fromRGB(14, 16, 22))
+	grad.Rotation = 135
+end
 
 local header = Instance.new("Frame")
-header.Size, header.BackgroundColor3, header.BorderSizePixel, header.Parent = UDim2.new(1, 0, 0, 36), THEME.sidebar, 0, mainFrame
-addCorner(header, 10)
-mkLbl(header, UDim2.fromOffset(14, 0), UDim2.new(0, 220, 1, 0), "ACX Studio | All-In-One Hub", THEME.text, 13, false, Enum.Font.GothamBold)
+header.Size, header.BackgroundColor3, header.BackgroundTransparency, header.BorderSizePixel, header.Parent = UDim2.new(1, 0, 0, 40), Color3.fromRGB(255,255,255), 0.96, 0, mainFrame
+local headerDiv = Instance.new("Frame", header)
+headerDiv.Position, headerDiv.Size, headerDiv.BackgroundColor3, headerDiv.BackgroundTransparency, headerDiv.BorderSizePixel = UDim2.new(0,0,1,-1), UDim2.new(1,0,0,1), THEME.border, 0.90, 0
 
-local statusBadge = mkLbl(header, UDim2.fromOffset(238, 7), UDim2.new(1, -310, 0, 22), "  Idle", THEME.muted, 11)
-statusBadge.BackgroundTransparency, statusBadge.BackgroundColor3, statusBadge.TextTruncate = 0, THEME.bg, Enum.TextTruncate.AtEnd
-addCorner(statusBadge, 6)
-
-local function mkHeadBtn(txt, xOff, bg)
-	local b = Instance.new("TextButton")
-	b.Size, b.Position, b.BackgroundColor3, b.Text, b.TextColor3 = UDim2.fromOffset(24, 24), UDim2.new(1, xOff, 0, 6), bg, txt, Color3.fromRGB(255,255,255)
-	b.Font, b.TextSize, b.Parent = Enum.Font.GothamBold, 12, header
-	addCorner(b, 6)
-	return b
+local function mkTrafficDot(xPos, col, glyph)
+	local d = Instance.new("TextButton")
+	d.Size, d.Position, d.BackgroundColor3, d.Text, d.TextColor3 = UDim2.fromOffset(12, 12), UDim2.fromOffset(xPos, 14), col, "", Color3.fromRGB(30,18,18)
+	d.Font, d.TextSize, d.AutoButtonColor, d.Parent = Enum.Font.GothamBold, 9, false, header
+	addCorner(d, 99) addStroke(d, Color3.fromRGB(0,0,0), 0.78)
+	d.MouseEnter:Connect(function() d.Text = glyph end)
+	d.MouseLeave:Connect(function() d.Text = "" end)
+	return d
 end
-local minBtn, closeBtn = mkHeadBtn("-", -60, THEME.control), mkHeadBtn("X", -30, THEME.red)
+local closeBtn = mkTrafficDot(14, THEME.red, "x")
+local minBtn = mkTrafficDot(34, THEME.amber, "-")
+local glassBtn = mkTrafficDot(54, THEME.green, "+")
+
+mkLbl(header, UDim2.fromOffset(78, 0), UDim2.fromOffset(195, 40), "Zck Hub | Anime Champions X", THEME.text, 13, false, Enum.Font.GothamBold)
+
+local statusPill = Instance.new("Frame", header)
+statusPill.Position, statusPill.Size, statusPill.BackgroundColor3, statusPill.BackgroundTransparency, statusPill.BorderSizePixel = UDim2.fromOffset(278, 8), UDim2.new(1, -290, 0, 24), THEME.control, 0.34, 0
+addCorner(statusPill, 99) addStroke(statusPill, THEME.border, 0.88)
+local statusDot = Instance.new("Frame", statusPill)
+statusDot.Position, statusDot.Size, statusDot.BackgroundColor3, statusDot.BorderSizePixel = UDim2.fromOffset(9, 8), UDim2.fromOffset(8, 8), THEME.green, 0
+addCorner(statusDot, 99)
+local statusBadge = mkLbl(statusPill, UDim2.fromOffset(20, 0), UDim2.new(1, -26, 1, 0), "  Idle", THEME.text, 11, false, Enum.Font.GothamSemibold)
+statusBadge.TextTruncate = Enum.TextTruncate.AtEnd
 
 local contentRoot = Instance.new("Frame")
-contentRoot.Position, contentRoot.Size, contentRoot.BackgroundTransparency, contentRoot.Parent = UDim2.fromOffset(0, 36), UDim2.new(1, 0, 1, -36), 1, mainFrame
+contentRoot.Position, contentRoot.Size, contentRoot.BackgroundTransparency, contentRoot.Parent = UDim2.fromOffset(0, 40), UDim2.new(1, 0, 1, -40), 1, mainFrame
 
 local sidebar = Instance.new("ScrollingFrame")
-sidebar.Position, sidebar.Size, sidebar.BackgroundColor3, sidebar.BorderSizePixel = UDim2.fromOffset(10, 8), UDim2.new(0, 102, 1, -18), THEME.sidebar, 0
-sidebar.ScrollBarThickness, sidebar.AutomaticCanvasSize, sidebar.CanvasSize, sidebar.Parent = 3, Enum.AutomaticSize.Y, UDim2.fromOffset(0,0), contentRoot
-addCorner(sidebar, 8) addStroke(sidebar)
+sidebar.Position, sidebar.Size, sidebar.BackgroundColor3, sidebar.BackgroundTransparency, sidebar.BorderSizePixel = UDim2.fromOffset(10, 8), UDim2.new(0, 106, 1, -18), THEME.sidebar, 0.28, 0
+sidebar.ScrollBarThickness, sidebar.AutomaticCanvasSize, sidebar.CanvasSize, sidebar.Parent = 2, Enum.AutomaticSize.Y, UDim2.fromOffset(0,0), contentRoot
+addCorner(sidebar, 10) addStroke(sidebar, THEME.border, 0.88)
 local sbLayout = Instance.new("UIListLayout", sidebar) sbLayout.Padding = UDim.new(0, 4) sbLayout.SortOrder = Enum.SortOrder.LayoutOrder
 local sbPad = Instance.new("UIPadding", sidebar) sbPad.PaddingTop, sbPad.PaddingBottom, sbPad.PaddingLeft, sbPad.PaddingRight = UDim.new(0,7), UDim.new(0,7), UDim.new(0,7), UDim.new(0,7)
 
 local pageHolder = Instance.new("Frame")
-pageHolder.Position, pageHolder.Size, pageHolder.BackgroundTransparency, pageHolder.Parent = UDim2.fromOffset(122, 8), UDim2.new(1, -132, 1, -18), 1, contentRoot
+pageHolder.Position, pageHolder.Size, pageHolder.BackgroundTransparency, pageHolder.Parent = UDim2.fromOffset(126, 8), UDim2.new(1, -136, 1, -18), 1, contentRoot
 
 local activePopup = nil
 local function closeActiveDropdown() if activePopup then activePopup:Destroy() activePopup = nil end end
 
 local function createCard(parent, pos, size, scrollable)
 	local c = Instance.new(scrollable and "ScrollingFrame" or "Frame")
-	c.Position, c.Size, c.BackgroundColor3, c.BorderSizePixel, c.Parent = pos, size, THEME.card, 0, parent
-	if scrollable then c.ScrollBarThickness = 4 c.AutomaticCanvasSize = Enum.AutomaticSize.Y c.CanvasSize = UDim2.fromOffset(0,0) end
-	addCorner(c, 8) addStroke(c)
+	c.Position, c.Size, c.BackgroundColor3, c.BackgroundTransparency, c.BorderSizePixel, c.Parent = pos, size, THEME.card, 0.30, 0, parent
+	if scrollable then c.ScrollBarThickness = 3 c.AutomaticCanvasSize = Enum.AutomaticSize.Y c.CanvasSize = UDim2.fromOffset(0,0) end
+	addCorner(c, 10) addStroke(c, THEME.border, 0.88)
 	return c
 end
 
 local function createToggleRow(parent, labelText, pos, size, initialVal, accentColor, onChange)
 	local val = initialVal
 	local btn = Instance.new("TextButton")
-	btn.Position, btn.Size, btn.BackgroundColor3, btn.Text, btn.Parent = pos, size, THEME.control, "", parent
-	addCorner(btn, 6)
+	btn.Position, btn.Size, btn.BackgroundColor3, btn.BackgroundTransparency, btn.Text, btn.AutoButtonColor, btn.Parent = pos, size, THEME.control, 0.24, "", false, parent
+	addCorner(btn, 7) addStroke(btn, THEME.border, 0.91)
 	local lbl = mkLbl(btn, UDim2.fromOffset(10, 0), UDim2.new(1, -48, 1, 0), labelText, THEME.text, 11, false, Enum.Font.GothamSemibold)
 	lbl.TextTruncate = Enum.TextTruncate.AtEnd
 	local pill = Instance.new("Frame")
-	pill.Size, pill.Position, pill.BorderSizePixel, pill.Parent = UDim2.fromOffset(34, 16), UDim2.new(1, -42, 0.5, -8), 0, btn
-	addCorner(pill, 8)
+	pill.Size, pill.Position, pill.BorderSizePixel, pill.Parent = UDim2.fromOffset(36, 18), UDim2.new(1, -44, 0.5, -9), 0, btn
+	addCorner(pill, 99)
 	local knob = Instance.new("Frame")
-	knob.Size, knob.BackgroundColor3, knob.BorderSizePixel, knob.Parent = UDim2.fromOffset(12, 12), Color3.fromRGB(245,247,252), 0, pill
-	addCorner(knob, 8)
-	local function ref()
-		pill.BackgroundColor3 = val and (accentColor or THEME.green) or Color3.fromRGB(60, 66, 82)
-		knob.Position = val and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2)
+	knob.Size, knob.BackgroundColor3, knob.BorderSizePixel, knob.Parent = UDim2.fromOffset(14, 14), Color3.fromRGB(250,252,255), 0, pill
+	addCorner(knob, 99)
+	local function ref(anim)
+		local tc = val and (accentColor or THEME.green) or Color3.fromRGB(70, 76, 94)
+		local kp = val and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2)
+		if anim then uiTween(pill, 0.14, { BackgroundColor3 = tc }) uiTween(knob, 0.14, { Position = kp })
+		else pill.BackgroundColor3 = tc knob.Position = kp end
 	end
-	ref()
-	btn.MouseButton1Click:Connect(function() val = not val ref() onChange(val) if state.autoExecuteOnTeleport then saveConfig() end end)
-	return { button = btn, setValue = function(v) val = v ref() end }
+	ref(false)
+	btn.MouseEnter:Connect(function() uiTween(btn, 0.12, { BackgroundColor3 = THEME.controlHover }) end)
+	btn.MouseLeave:Connect(function() uiTween(btn, 0.12, { BackgroundColor3 = THEME.control }) end)
+	btn.MouseButton1Click:Connect(function() val = not val ref(true) onChange(val) if state.autoExecuteOnTeleport then saveConfig() end end)
+	return { button = btn, setValue = function(v) val = v ref(true) end }
 end
 
 local function createPrimaryButton(parent, text, pos, size, color, onClick)
 	local btn = Instance.new("TextButton")
-	btn.Position, btn.Size, btn.BackgroundColor3, btn.Text, btn.TextColor3 = pos, size, color or THEME.accent, text, Color3.fromRGB(255,255,255)
-	btn.Font, btn.TextSize, btn.Parent = Enum.Font.GothamBold, 11, parent
-	addCorner(btn, 7)
+	btn.Position, btn.Size, btn.BackgroundColor3, btn.BackgroundTransparency, btn.Text, btn.TextColor3 = pos, size, color or THEME.accent, 0.14, text, Color3.fromRGB(255,255,255)
+	btn.Font, btn.TextSize, btn.AutoButtonColor, btn.Parent = Enum.Font.GothamBold, 11, false, parent
+	addCorner(btn, 7) addStroke(btn, THEME.border, 0.82)
+	btn.MouseEnter:Connect(function() uiTween(btn, 0.12, { BackgroundTransparency = 0.04 }) end)
+	btn.MouseLeave:Connect(function() uiTween(btn, 0.12, { BackgroundTransparency = 0.14 }) end)
 	if onClick then btn.MouseButton1Click:Connect(onClick) end
 	return btn
 end
@@ -2380,8 +2444,8 @@ end
 
 local function createDropdown(opts)
 	local hb = Instance.new("TextButton")
-	hb.Position, hb.Size, hb.BackgroundColor3, hb.Text, hb.Parent = opts.pos, opts.size, THEME.control, "", opts.parent
-	addCorner(hb, 6) addStroke(hb)
+	hb.Position, hb.Size, hb.BackgroundColor3, hb.BackgroundTransparency, hb.Text, hb.AutoButtonColor, hb.Parent = opts.pos, opts.size, THEME.control, 0.24, "", false, opts.parent
+	addCorner(hb, 7) addStroke(hb, THEME.border, 0.90)
 	mkLbl(hb, UDim2.fromOffset(10, 0), UDim2.new(0.40, 0, 1, 0), opts.title, THEME.muted, 11, false, Enum.Font.GothamSemibold)
 	local valLbl = mkLbl(hb, UDim2.new(0.40, 0, 0, 0), UDim2.new(0.60, -24, 1, 0), opts.getDisplayText(), THEME.text, 11, false, Enum.Font.GothamBold, Enum.TextXAlignment.Right)
 	valLbl.TextTruncate = Enum.TextTruncate.AtEnd
@@ -2400,6 +2464,8 @@ local function createDropdown(opts)
 	end
 	local function updateText() valLbl.Text = opts.getDisplayText() end
 
+	hb.MouseEnter:Connect(function() uiTween(hb, 0.12, { BackgroundColor3 = THEME.controlHover }) end)
+	hb.MouseLeave:Connect(function() uiTween(hb, 0.12, { BackgroundColor3 = THEME.control }) end)
 	hb.MouseButton1Click:Connect(function()
 		local owner = tostring(opts.title) .. "_" .. math.floor(hb.AbsolutePosition.X) .. "_" .. math.floor(hb.AbsolutePosition.Y)
 		if activePopup and activePopup:GetAttribute("Owner") == owner then closeActiveDropdown() return end
@@ -2413,8 +2479,8 @@ local function createDropdown(opts)
 		popup.Size = UDim2.fromOffset(math.max(as.X, 235), popupH)
 		local viewH = (screenGui.AbsoluteSize and screenGui.AbsoluteSize.Y > 0) and screenGui.AbsoluteSize.Y or (mainFrame.AbsolutePosition.Y + WINDOW_H + 180)
 		popup.Position = UDim2.fromOffset(ap.X, math.min(ap.Y + as.Y + 4, math.max(12, viewH - popupH - 8)))
-		popup.BackgroundColor3, popup.BorderSizePixel, popup.ZIndex, popup.Parent = Color3.fromRGB(22,26,36), 0, 50, screenGui
-		addCorner(popup, 7) addStroke(popup, THEME.accent)
+		popup.BackgroundColor3, popup.BackgroundTransparency, popup.BorderSizePixel, popup.ZIndex, popup.Parent = Color3.fromRGB(22,25,35), 0.08, 0, 50, screenGui
+		addCorner(popup, 9) addStroke(popup, THEME.accentSoft, 0.55)
 		activePopup = popup
 
 		local scrollTop, renderItems = 2
@@ -2422,8 +2488,8 @@ local function createDropdown(opts)
 			local bar = Instance.new("Frame") bar.Position, bar.Size, bar.BackgroundTransparency, bar.ZIndex, bar.Parent = UDim2.fromOffset(4,4), UDim2.new(1,-8,0,22), 1, 51, popup
 			local function mBtn(t, xs, ws, bg, cb)
 				local b = Instance.new("TextButton")
-				b.Position, b.Size, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize, b.ZIndex, b.Parent = UDim2.new(xs,0,0,0), UDim2.new(ws,-2,1,0), bg, t, THEME.text, Enum.Font.GothamSemibold, 10, 52, bar
-				addCorner(b, 4) b.MouseButton1Click:Connect(cb)
+				b.Position, b.Size, b.BackgroundColor3, b.BackgroundTransparency, b.Text, b.TextColor3, b.Font, b.TextSize, b.ZIndex, b.Parent = UDim2.new(xs,0,0,0), UDim2.new(ws,-2,1,0), bg, 0.20, t, THEME.text, Enum.Font.GothamSemibold, 10, 52, bar
+				addCorner(b, 5) b.MouseButton1Click:Connect(cb)
 			end
 			mBtn("Refresh", 0, 0.34, THEME.accent, function() items = opts.getItems() renderItems() end)
 			mBtn("Select All", 0.34, 0.34, THEME.control, function()
@@ -2437,7 +2503,7 @@ local function createDropdown(opts)
 			scrollTop = 30
 		end
 		local sc = Instance.new("ScrollingFrame")
-		sc.Position, sc.Size, sc.BackgroundTransparency, sc.BorderSizePixel, sc.ScrollBarThickness, sc.ZIndex, sc.Parent = UDim2.fromOffset(4, scrollTop), UDim2.new(1,-8,1,-scrollTop-4), 1, 0, 4, 51, popup
+		sc.Position, sc.Size, sc.BackgroundTransparency, sc.BorderSizePixel, sc.ScrollBarThickness, sc.ZIndex, sc.Parent = UDim2.fromOffset(4, scrollTop), UDim2.new(1,-8,1,-scrollTop-4), 1, 0, 3, 51, popup
 		local lay = Instance.new("UIListLayout", sc) lay.Padding, lay.SortOrder = UDim.new(0, 3), Enum.SortOrder.LayoutOrder
 		renderItems = function()
 			for _, c in ipairs(sc:GetChildren()) do if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end end
@@ -2447,10 +2513,10 @@ local function createDropdown(opts)
 				for i, item in ipairs(items) do
 					local s = isSel(item.value)
 					local ib = Instance.new("TextButton")
-					ib.Size, ib.LayoutOrder, ib.BackgroundColor3 = UDim2.new(1,-6,0,rowH), i, s and Color3.fromRGB(36,95,68) or THEME.control
+					ib.Size, ib.LayoutOrder, ib.BackgroundColor3, ib.BackgroundTransparency = UDim2.new(1,-6,0,rowH), i, s and THEME.accent or THEME.control, s and 0.24 or 0.36
 					ib.Text = opts.multi and string.format(" %s %s", s and "[x]" or "[ ]", item.label) or ("  " .. item.label)
 					ib.TextColor3, ib.Font, ib.TextSize, ib.TextTruncate, ib.TextXAlignment, ib.ZIndex, ib.Parent = THEME.text, s and Enum.Font.GothamBold or Enum.Font.Gotham, 11, Enum.TextTruncate.AtEnd, Enum.TextXAlignment.Left, 52, sc
-					addCorner(ib, 5)
+					addCorner(ib, 6)
 					ib.MouseButton1Click:Connect(function()
 						doToggle(item.value, item) updateText()
 						if state.autoExecuteOnTeleport then saveConfig() end
@@ -2465,16 +2531,26 @@ local function createDropdown(opts)
 	return { refresh = updateText }
 end
 
-local pages, tabButtons = {}, {}
+local pages, tabButtons, tabStrokes = {}, {}, {}
 local function createTab(name, order)
 	local p = Instance.new("Frame") p.Size, p.BackgroundTransparency, p.Visible, p.Parent = UDim2.new(1,0,1,0), 1, (name == state.activeTab), pageHolder pages[name] = p
+	local active = (name == state.activeTab)
 	local b = Instance.new("TextButton")
-	b.Size, b.LayoutOrder, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize, b.Parent = UDim2.new(1,0,0,30), order, (name == state.activeTab) and THEME.accent or THEME.control, name, THEME.text, Enum.Font.GothamBold, 11, sidebar
-	addCorner(b, 6) tabButtons[name] = b
+	b.Size, b.LayoutOrder, b.BackgroundColor3, b.BackgroundTransparency, b.Text, b.TextColor3, b.Font, b.TextSize, b.AutoButtonColor, b.Parent =
+		UDim2.new(1,0,0,30), order, active and THEME.accent or THEME.control, active and 0.18 or 0.58, name, active and THEME.text or THEME.muted, active and Enum.Font.GothamBold or Enum.Font.GothamSemibold, 11, false, sidebar
+	addCorner(b, 7)
+	tabStrokes[name] = addStroke(b, active and THEME.accentSoft or THEME.border, active and 0.55 or 1)
+	tabButtons[name] = b
 	b.MouseButton1Click:Connect(function()
 		closeActiveDropdown() state.activeTab = name
 		for tn, pg in pairs(pages) do pg.Visible = (tn == name) end
-		for tn, bt in pairs(tabButtons) do bt.BackgroundColor3 = (tn == name) and THEME.accent or THEME.control end
+		for tn, bt in pairs(tabButtons) do
+			local sel = (tn == name)
+			uiTween(bt, 0.14, { BackgroundColor3 = sel and THEME.accent or THEME.control, BackgroundTransparency = sel and 0.18 or 0.58 })
+			bt.TextColor3 = sel and THEME.text or THEME.muted
+			bt.Font = sel and Enum.Font.GothamBold or Enum.Font.GothamSemibold
+			if tabStrokes[tn] then tabStrokes[tn].Color = sel and THEME.accentSoft or THEME.border tabStrokes[tn].Transparency = sel and 0.55 or 1 end
+		end
 	end)
 	return p
 end
@@ -2485,14 +2561,19 @@ createTab("Summon",5) createTab("Traits",6) createTab("Units",7) createTab("Raid
 local function makeSubTabBtn(parent, holder, btnMap, viewMap, key, label, idx, total, activeK, cb)
 	local v = Instance.new("Frame") v.Position, v.Size, v.BackgroundTransparency, v.Visible, v.Parent = UDim2.fromOffset(0,32), UDim2.new(1,0,1,-32), 1, (key==activeK), holder viewMap[key] = v
 	local w = 1 / total
+	local sel = (key == activeK)
 	local b = Instance.new("TextButton")
-	b.Position, b.Size, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize, b.Parent =
-		UDim2.new((idx-1)*w, idx>1 and 2 or 0, 0, 0), UDim2.new(w, (idx>1 and idx<total) and -4 or -2, 1, 0), (key==activeK) and THEME.accent or THEME.card, label, THEME.text, Enum.Font.GothamBold, 11, parent
-	addCorner(b, 6) btnMap[key] = b
+	b.Position, b.Size, b.BackgroundColor3, b.BackgroundTransparency, b.Text, b.TextColor3, b.Font, b.TextSize, b.AutoButtonColor, b.Parent =
+		UDim2.new((idx-1)*w, idx>1 and 2 or 0, 0, 0), UDim2.new(w, (idx>1 and idx<total) and -4 or -2, 1, 0), sel and THEME.accent or THEME.card, sel and 0.18 or 0.36, label, sel and THEME.text or THEME.muted, Enum.Font.GothamBold, 11, false, parent
+	addCorner(b, 7) addStroke(b, THEME.border, 0.89) btnMap[key] = b
 	b.MouseButton1Click:Connect(function()
 		closeActiveDropdown()
 		for k, vw in pairs(viewMap) do vw.Visible = (k == key) end
-		for k, bt in pairs(btnMap) do bt.BackgroundColor3 = (k == key) and THEME.accent or THEME.card end
+		for k, bt in pairs(btnMap) do
+			local on = (k == key)
+			uiTween(bt, 0.14, { BackgroundColor3 = on and THEME.accent or THEME.card, BackgroundTransparency = on and 0.18 or 0.36 })
+			bt.TextColor3 = on and THEME.text or THEME.muted
+		end
 		if cb then cb(key) end
 	end)
 	return v
@@ -2538,7 +2619,7 @@ do
 	uiRefs.bossWorldDropdown = createDropdown({ parent=bL, title="Boss World", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="bossWorld", getItems=getWorldChoices, getDisplayText=function() return state.bossWorld=="Current" and ("Current ("..resolveWorldName("Current")..")") or state.bossWorld end })
 	createPrimaryButton(bL, "Run Boss Cycle Now", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(runOverworldBossCycle, statusBadge) end)
 	local bCd = mkLbl(bL, UDim2.fromOffset(8,118), UDim2.new(1,-16,0,32), "  Cooldown: Ready!", Color3.fromRGB(115,225,145), 11, false, Enum.Font.GothamBold)
-	bCd.BackgroundTransparency, bCd.BackgroundColor3 = 0, THEME.bg addCorner(bCd, 6)
+	bCd.BackgroundTransparency, bCd.BackgroundColor3 = 0.36, THEME.control addCorner(bCd, 7) addStroke(bCd, THEME.border, 0.90)
 	uiRefs.bossCooldownLabel = bCd
 
 	createToggleRow(bR, "Auto Repair Gate", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.autoRepairGate, THEME.green, function(v) state.autoRepairGate=v end)
@@ -2552,9 +2633,9 @@ do
 	createToggleRow(dropsCard, "Auto Collect Field Drops", UDim2.fromOffset(8,8), UDim2.new(0.54,-8,0,30), state.autoCollectDrops, THEME.green, function(v) state.autoCollectDrops=v end)
 	createPrimaryButton(dropsCard, "Collect Now", UDim2.new(0.54,4,0,8), UDim2.new(0.23,-4,0,30), THEME.accent, scanAndCollectFieldDrops)
 	local dropSummaryLabel = mkLbl(dropsCard, UDim2.fromOffset(8,44), UDim2.new(1,-16,0,24), "  Session Totals: None yet", Color3.fromRGB(147,197,253), 11, false, Enum.Font.GothamSemibold)
-	dropSummaryLabel.BackgroundTransparency, dropSummaryLabel.BackgroundColor3, dropSummaryLabel.TextTruncate = 0, THEME.bg, Enum.TextTruncate.AtEnd addCorner(dropSummaryLabel, 6)
+	dropSummaryLabel.BackgroundTransparency, dropSummaryLabel.BackgroundColor3, dropSummaryLabel.TextTruncate = 0.36, THEME.control, Enum.TextTruncate.AtEnd addCorner(dropSummaryLabel, 7) addStroke(dropSummaryLabel, THEME.border, 0.90)
 	local dropScroll = Instance.new("ScrollingFrame", dropsCard)
-	dropScroll.Position, dropScroll.Size, dropScroll.BackgroundColor3, dropScroll.BorderSizePixel, dropScroll.ScrollBarThickness, dropScroll.CanvasSize = UDim2.fromOffset(8,74), UDim2.new(1,-16,1,-82), THEME.bg, 0, 5, UDim2.fromOffset(0,0) addCorner(dropScroll, 6)
+	dropScroll.Position, dropScroll.Size, dropScroll.BackgroundColor3, dropScroll.BackgroundTransparency, dropScroll.BorderSizePixel, dropScroll.ScrollBarThickness, dropScroll.CanvasSize = UDim2.fromOffset(8,74), UDim2.new(1,-16,1,-82), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(dropScroll, 8) addStroke(dropScroll, THEME.border, 0.90)
 	local dropLayout = Instance.new("UIListLayout", dropScroll) dropLayout.Padding, dropLayout.SortOrder = UDim.new(0,2), Enum.SortOrder.LayoutOrder
 	local dPad = Instance.new("UIPadding", dropScroll) dPad.PaddingTop, dPad.PaddingLeft, dPad.PaddingRight = UDim.new(0,4), UDim.new(0,8), UDim.new(0,8)
 	uiRefs.rebuildDropLogUI = function()
@@ -2612,10 +2693,10 @@ do
 	mkLbl(rwL, UDim2.fromOffset(10,126), UDim2.new(1,-20,0,110), "Daily Bonus, Milestones, Season Pass, Countdown Pack, Free Store Claims, Discoveries & Optional Gifts (off by default to protect F2P status).", THEME.muted, 11, true)
 	mkLbl(rwR, UDim2.fromOffset(10,8), UDim2.new(1,-20,0,20), "Code Redeemer (Single or Batch):", THEME.text, 11, false, Enum.Font.GothamBold)
 	local codeBox = Instance.new("TextBox", rwR)
-	codeBox.Position, codeBox.Size, codeBox.BackgroundColor3, codeBox.TextColor3 = UDim2.fromOffset(8,32), UDim2.new(1,-16,0,130), THEME.bg, THEME.text
+	codeBox.Position, codeBox.Size, codeBox.BackgroundColor3, codeBox.BackgroundTransparency, codeBox.TextColor3 = UDim2.fromOffset(8,32), UDim2.new(1,-16,0,130), THEME.bg, 0.34, THEME.text
 	codeBox.PlaceholderText, codeBox.PlaceholderColor3, codeBox.Text, codeBox.Font, codeBox.TextSize = "Enter 1 code or multiple (newline / comma)...", THEME.muted, "", Enum.Font.Code, 11
 	codeBox.MultiLine, codeBox.ClearTextOnFocus, codeBox.TextWrapped, codeBox.TextXAlignment, codeBox.TextYAlignment = true, false, true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
-	addCorner(codeBox, 6)
+	addCorner(codeBox, 8) addStroke(codeBox, THEME.border, 0.90)
 	local codeResLbl = mkLbl(rwR, UDim2.fromOffset(10,204), UDim2.new(1,-20,0,32), "Ready to redeem", Color3.fromRGB(147,197,253), 11, true)
 	createPrimaryButton(rwR, "Redeem Code(s)", UDim2.fromOffset(8,168), UDim2.new(0.65,-10,0,30), THEME.green, function() task.spawn(redeemCodesBatch, codeBox.Text, statusBadge, codeResLbl) end)
 	createPrimaryButton(rwR, "Clear", UDim2.new(0.65,2,0,168), UDim2.new(0.35,-10,0,30), THEME.control, function() codeBox.Text="" codeResLbl.Text="Cleared" end)
@@ -2694,7 +2775,7 @@ do
 	local boonsCard = createCard(bV, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0))
 	mkLbl(boonsCard, UDim2.fromOffset(10,6), UDim2.new(0.65,0,0,22), "Drag rows (or ^/v) to rank Boon Priority (#1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
 	local boonScroll = Instance.new("ScrollingFrame", boonsCard)
-	boonScroll.Position, boonScroll.Size, boonScroll.BackgroundColor3, boonScroll.BorderSizePixel, boonScroll.ScrollBarThickness, boonScroll.CanvasSize = UDim2.fromOffset(8,32), UDim2.new(1,-16,1,-40), THEME.bg, 0, 5, UDim2.fromOffset(0,0) addCorner(boonScroll, 6)
+	boonScroll.Position, boonScroll.Size, boonScroll.BackgroundColor3, boonScroll.BackgroundTransparency, boonScroll.BorderSizePixel, boonScroll.ScrollBarThickness, boonScroll.CanvasSize = UDim2.fromOffset(8,32), UDim2.new(1,-16,1,-40), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(boonScroll, 8) addStroke(boonScroll, THEME.border, 0.90)
 	local boonRowH = 26
 	uiRefs.rebuildBoonListUI = function()
 		for _, c in ipairs(boonScroll:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
@@ -2775,7 +2856,7 @@ local function updateLiveLabels()
 		uiRefs.summonGemsLbl.Text = string.format("Gems: %d | Units: %d", it.gems or 0, cnt)
 		uiRefs.merchBalanceLbl.Text = string.format("Gold: %d\nRaid Medals: %d\nComet Shards: %d\nDefense Crystals: %d", it.gold or 0, it.raid_medal or 0, it.comet_shard or 0, it.defense_crystals or 0)
 		local ch = state.traitUnitUid and snap.Champions and snap.Champions[state.traitUnitUid]
-		uiRefs.traitStatusLbl.Text = string.format("Trait Tokens: %d\nSlot 1: %s\nSlot 2: %s", it.trait_tokens or 0, tostring((ch and ch.traits and ch.traits[1]) or "-"), tostring((ch and ch.traits and ch.traits[2]) or "-"))
+		uiRefs.traitStatusLbl.Text = string.format("Trait Tokens: %d\nSlot 1: %s\nSlot 2: %s", it.trait_tokens or 0, tostring(getChampTrait(ch, 1) or "-"), tostring(getChampTrait(ch, 2) or "-"))
 	end
 	uiRefs.summonStartBtn.Text = "Fast Auto Summon: " .. (state.autoSummon and "ON" or "OFF")
 	uiRefs.summonStartBtn.BackgroundColor3 = state.autoSummon and THEME.green or THEME.red
@@ -2783,10 +2864,15 @@ local function updateLiveLabels()
 	uiRefs.traitStartBtn.BackgroundColor3 = state.autoTraitReroll and THEME.green or THEME.red
 end
 
-local minimized = false
+local minimized, highGlass = false, false
 minBtn.MouseButton1Click:Connect(function()
 	closeActiveDropdown() minimized = not minimized contentRoot.Visible = not minimized
-	mainFrame.Size = minimized and UDim2.fromOffset(WINDOW_W, 36) or UDim2.fromOffset(WINDOW_W, WINDOW_H) minBtn.Text = minimized and "+" or "-"
+	uiTween(mainFrame, 0.16, { Size = minimized and UDim2.fromOffset(WINDOW_W, 40) or UDim2.fromOffset(WINDOW_W, WINDOW_H) })
+end)
+glassBtn.MouseButton1Click:Connect(function()
+	highGlass = not highGlass
+	uiTween(mainFrame, 0.16, { BackgroundTransparency = highGlass and 0.30 or 0.16 })
+	uiTween(sidebar, 0.16, { BackgroundTransparency = highGlass and 0.42 or 0.28 })
 end)
 local function shutdownHub(shouldRetreat)
 	closeActiveDropdown() state.running=false state.autoFarm=false state.fullAutoQuest=false state.autoGetQuests=false
@@ -2798,6 +2884,12 @@ do
 	env.__ACX_SHUTDOWN = function() shutdownHub(false) end
 end
 closeBtn.MouseButton1Click:Connect(function() shutdownHub(true) end)
+table.insert(state.connections, UserInputService.InputBegan:Connect(function(inp, gpe)
+	if not gpe and inp.KeyCode == Enum.KeyCode.RightShift then
+		closeActiveDropdown()
+		screenGui.Enabled = not screenGui.Enabled
+	end
+end))
 do
 	local dragging, dStart, sPos
 	table.insert(state.connections, header.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then closeActiveDropdown() dragging=true dStart=i.Position sPos=mainFrame.Position end end))
@@ -2874,16 +2966,29 @@ task.spawn(function()
 							liveMiniBoss = findLiveOverworldCampBoss(wn)
 							if liveMiniBoss then
 								state.sawMiniBossAt = os.clock()
+								state.lastMiniBossTarget = liveMiniBoss
 								if target ~= liveMiniBoss then target = nil end
-							elseif state.hopForMiniBoss and (os.clock() - state.scriptLoadedAt) >= 6 then
-								if not state.sawMiniBossAt or (os.clock() - state.sawMiniBossAt) >= 6.5 then
-									openEligibleChests(wn, state.openKeyChests, statusBadge)
-									scanAndCollectFieldDrops()
-									if hopToNextPublicServer(statusBadge) then skipCombat = true end
+							else
+								if state.lastMiniBossTarget and target == state.lastMiniBossTarget then
+									target = nil
+									state.currentTarget = nil
+									state.clickedTarget = nil
+									cancelActiveTween()
+								end
+								state.lastMiniBossTarget = nil
+								if state.hopForMiniBoss and (os.clock() - state.scriptLoadedAt) >= 6 then
+									if not state.sawMiniBossAt or (os.clock() - state.sawMiniBossAt) >= 6.5 then
+										openEligibleChests(wn, state.openKeyChests, statusBadge)
+										scanAndCollectFieldDrops()
+										if hopToNextPublicServer(statusBadge) then skipCombat = true end
+									end
 								end
 							end
 						end
-						if not skipCombat and not isEnemyAlive(target) then
+						local hostilesNow, _, _, sealedHostiles = scanEcsUnits()
+						local hasEcsHostiles = next(hostilesNow) ~= nil
+						local targetValid = isEnemyAlive(target) and not sealedHostiles[target] and (not hasEcsHostiles or hostilesNow[target] ~= nil)
+						if not skipCombat and not targetValid then
 							state.currentTarget = nil state.clickedTarget = nil
 							target, _, isQ, campF = getBestTarget(hrp.Position, activeQKws, (not state.fullAutoQuest) or state.autoFarm)
 							state.currentTarget = target
@@ -2893,6 +2998,9 @@ task.spawn(function()
 							if tH then
 								local goalCF = CFrame.lookAt((tH.CFrame * CFrame.new(0, state.offsetY, state.offsetZ)).Position, tH.Position)
 								local dist = (hrp.Position - tH.Position).Magnitude
+								if state.clickedTarget == target and dist > math.max(state.engageRange * 2, 35) then
+									state.clickedTarget = nil
+								end
 								if state.clickedTarget ~= target then
 									statusBadge.Text = string.format("  %sMoving: %s (%.1f)", isQ and "[Quest] " or "", target.Name, dist)
 									moveToCFrame(hrp, goalCF, false)
