@@ -197,7 +197,7 @@ local state = {
 	autoEquipBestBase = false, lastEquipCheck = 0,
 	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
-	lastRaidAction = 0, lastIntermissionVoted = "", raidCooldownEnd = 0, raidWaitFallbackFarm = true, raidWaitWarped = false,
+	lastRaidAction = 0, lastIntermissionVoted = "", raidCooldownEnd = 0, raidCooldownUnixEnd = 0, raidWaitFallbackFarm = true, raidWaitWarped = false,
 	taskPriority = { "autoRaid", "autoStage", "autoTower", "autoBoss", "fullAutoQuest", "autoFarm" },
 	TASK_META = {
 		autoRaid = "Auto Raid",
@@ -227,7 +227,7 @@ local PERSIST_KEYS = {
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
-	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidWaitFallbackFarm","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
+	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","preRunPlaceId","preRunJobId","pendingPostRunReturn",
@@ -259,6 +259,12 @@ local function loadConfig()
 	if not okD or type(dec) ~= "table" then return false end
 	for _, k in ipairs(PERSIST_KEYS) do
 		if dec[k] ~= nil then state[k] = dec[k] end
+	end
+	if tonumber(state.raidCooldownUnixEnd) and state.raidCooldownUnixEnd > os.time() then
+		state.raidCooldownEnd = os.clock() + (state.raidCooldownUnixEnd - os.time())
+	else
+		state.raidCooldownUnixEnd = 0
+		state.raidCooldownEnd = 0
 	end
 	if type(state.taskPriority) ~= "table" or #state.taskPriority == 0 then
 		state.taskPriority = { "autoRaid", "autoStage", "autoTower", "autoBoss", "fullAutoQuest", "autoFarm" }
@@ -2308,6 +2314,50 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		end
 		return true
 	end
+	if (workspace:GetAttribute("GamemodeId") or "") == "raid" and state.autoRaid then
+		local mrGui = PlayerGui and PlayerGui:FindFirstChild("MatchResults")
+		local cdSecs = nil
+		if mrGui then
+			for _, d in ipairs(mrGui:GetDescendants()) do
+				if d:IsA("TextLabel") and d.Visible and type(d.Text) == "string" and d.Text ~= "" then
+					local low = d.Text:lower()
+					if low:find("regroup in champion city") or low:find("retry %d+:%d+") or low:find("next tier %d+:%d+") then
+						local h, m, s = d.Text:match("(%d+):(%d+):(%d+)")
+						if h and m and s then
+							cdSecs = tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+						else
+							local m2, s2 = d.Text:match("(%d+):(%d+)")
+							if m2 and s2 then cdSecs = tonumber(m2) * 60 + tonumber(s2) end
+						end
+						if not cdSecs then cdSecs = 600 end
+						if low:find("retry %d+:%d+") or low:find("next tier %d+:%d+") then break end
+					end
+				end
+			end
+		end
+		if cdSecs and cdSecs > 0 then
+			state.raidCooldownEnd = os.clock() + cdSecs
+			state.raidCooldownUnixEnd = os.time() + cdSecs
+			state.raidWaitWarped = false
+			if state.autoExecuteOnTeleport then queueTeleportReload() end
+			saveConfig()
+			if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
+			if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 12 then return true end
+			state.matchVoteCastAt = os.clock()
+			local net = ReplicatedStorage:FindFirstChild("Network")
+			local lr = net and net:FindFirstChild("MatchResults_LeaveRun")
+			if lr then pcall(function() lr:FireServer() end) end
+			if ClientMatchResultsService and ClientMatchResultsService.RequestLeaveMatch then
+				pcall(ClientMatchResultsService.RequestLeaveMatch)
+			end
+			local vr2 = net and net:FindFirstChild("MatchResults_SetVote")
+			if vr2 then pcall(function() vr2:FireServer("lobby", true) end) end
+			if statusLabel then
+				pcall(function() statusLabel.Text = string.format("  [Raid] CD %d:%02d -> Leaving to Champion City", math.floor(cdSecs / 60), cdSecs % 60) end)
+			end
+			return true
+		end
+	end
 	if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
 	if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 20 then return true end
 	state.matchVoteCastAt = os.clock()
@@ -2384,6 +2434,8 @@ function state.checkRaidWaitFromReasons(reasons)
 	end
 	if foundSecs and foundSecs > 0 then
 		state.raidCooldownEnd = os.clock() + foundSecs
+		state.raidCooldownUnixEnd = os.time() + foundSecs
+		saveConfig()
 		return true, foundSecs
 	end
 	return false
@@ -2435,8 +2487,6 @@ local function stepAutoRaidAndStage(statusLabel)
 		if not state.pendingPostRunReturn then state.pendingPostRunReturn = true saveConfig() end
 	end
 	if gm == "raid" and state.autoRaid then
-		state.raidCooldownEnd = 0
-		state.raidWaitWarped = false
 		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
 			state.lastChestCheck = os.clock()
 			openEligibleChests("All", state.openKeyChests, statusLabel)
@@ -2444,6 +2494,9 @@ local function stepAutoRaidAndStage(statusLabel)
 		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
 		if handleRaidIntermission(statusLabel) then return end
 		if handleMatchResultsVote(statusLabel, raidVote, 5) then return end
+		state.raidCooldownEnd = 0
+		state.raidCooldownUnixEnd = 0
+		state.raidWaitWarped = false
 		if state.raidAutoEngage then
 			local nw = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Defense_RequestNextWave")
 			if nw and (os.clock() - state.lastRaidAction) >= 3 then state.lastRaidAction = os.clock() pcall(function() nw:FireServer() end) end
