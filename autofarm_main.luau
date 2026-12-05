@@ -73,7 +73,7 @@ local ECS = {
 
 local function getLocalPlayerEcsEntity()
 	if not ECS.world or not ECS.Components or not ECS.Components.Player then return nil end
-	for e, p in ECS.world:query(ECS.Components.Player) do
+	for e, p in ECS.world:query(ECS.Components.Player):iter() do
 		if p == LocalPlayer then return e end
 	end
 	return nil
@@ -85,7 +85,7 @@ local function scanEcsUnits()
 		return hostiles, champions, packByModel, sealedHostiles
 	end
 	local lpEnt = getLocalPlayerEcsEntity()
-	for e, mdl in ECS.world:query(ECS.Components.CharacterModel):with(ECS.Components.Team) do
+	for e, mdl in ECS.world:query(ECS.Components.CharacterModel):with(ECS.Components.Team):iter() do
 		local sealed = ECS.Components.Sealed and ECS.world:has(e, ECS.Components.Sealed)
 		local targetable = ECS.Components.Targetable and ECS.world:has(e, ECS.Components.Targetable)
 		local isHostile = lpEnt and ECS.TeamUtils and ECS.TeamUtils.areEntitiesHostile and ECS.TeamUtils.areEntitiesHostile(lpEnt, e)
@@ -214,12 +214,16 @@ local state = {
 	returnServerMode = "lobby", savedServerPlaceId = 0, savedServerJobId = "", preRunPlaceId = 0, preRunJobId = "",
 	pendingPostRunReturn = false, autoReturnPostRun = true, lastReturnAttempt = 0,
 	autoExecuteOnTeleport = false, queuedTeleportHook = false, antiAfk = true, connections = {},
+	configSubTab = "General", afkBlackScreen = false, afkSessionSeconds = 0,
+	afkEarnedGems = 0, afkEarnedGold = 0, afkEarnedMedals = 0,
+	afkLastGems = nil, afkLastGold = nil, afkLastMedals = nil,
+	afkLastTickAt = 0, afkLastSaveAt = 0, afkHiddenGuis = {},
 }
 
 -- Persistence & Auto-Execute on Teleport
 local CFG_FOLDER, CFG_PATH = "ACXStudio", "ACXStudio/config.json"
 local PERSIST_KEYS = {
-	"activeTab","farmSubTab","raidsSubTab","autoFarm","autoClick","autoAbilities","abilitySlots","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
+	"activeTab","farmSubTab","raidsSubTab","configSubTab","autoFarm","autoClick","autoAbilities","abilitySlots","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
@@ -231,7 +235,7 @@ local PERSIST_KEYS = {
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","preRunPlaceId","preRunJobId","pendingPostRunReturn",
-	"autoReturnPostRun","autoExecuteOnTeleport",
+	"autoReturnPostRun","autoExecuteOnTeleport","afkBlackScreen","afkSessionSeconds","afkEarnedGems","afkEarnedGold","afkEarnedMedals","afkLastGems","afkLastGold","afkLastMedals",
 }
 
 local function saveConfig()
@@ -285,6 +289,12 @@ local function loadConfig()
 	return true
 end
 loadConfig()
+
+function state.restoreIdentity()
+	if type(getthreadidentity) == "function" and type(setthreadidentity) == "function" then
+		if getthreadidentity() < 8 then pcall(setthreadidentity, 8) end
+	end
+end
 
 -- Anti-AFK (Idled hook + periodic VirtualUser/VIM heartbeat)
 do
@@ -555,6 +565,7 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
 					pcall(function() openRemote:FireServer(cid) end)
 					opened = opened + 1
 					task.wait(0.25)
+					if state.restoreIdentity then state.restoreIdentity() end
 				end
 			end
 		end
@@ -1772,6 +1783,7 @@ local function runAutoGetQuests(statusLabel)
 				if okA and resA then
 					if statusLabel then statusLabel.Text = "  Accepted: " .. tostring(nextQid) end
 					task.wait(0.25)
+					if state.restoreIdentity then state.restoreIdentity() end
 				else
 		local _, _, hrp = getCharacterParts()
 					if hrp and entry.model and entry.model.Parent then
@@ -1932,6 +1944,7 @@ local function executeFullQuestObjective(obj, statusLabel)
 							engageEnemyModel(nearE, tH)
 							if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then state.lastAbilityTime = os.clock() useChampionAbilities() end
 							task.wait(0.25)
+					if state.restoreIdentity then state.restoreIdentity() end
 							return true
 						end
 					end
@@ -2458,6 +2471,7 @@ function state.warpToChampionCity(statusLabel)
 		end
 	end
 	if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Cooldown -> Champion City" end) end
+	if state.restoreIdentity then state.restoreIdentity() end
 	return true
 end
 
@@ -2577,6 +2591,7 @@ local function stepAutoRaidAndStage(statusLabel)
 						pcall(function() net.Lobby_SetChosenChallenge:FireServer(bId, state.raidTier) end)
 					end
 					task.wait(0.25)
+					if state.restoreIdentity then state.restoreIdentity() end
 					local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
 					local blk = curLob and curLob.memberBlockReasons
 					if state.checkRaidWaitFromReasons and state.checkRaidWaitFromReasons(blk) then
@@ -2626,6 +2641,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				if ClientLobbyService and ClientLobbyService.OpenMission then pcall(ClientLobbyService.OpenMission, mId) end
 				if net:FindFirstChild("Lobby_SetChosenMission") then pcall(function() net.Lobby_SetChosenMission:FireServer(mId) end) end
 				task.wait(0.25)
+				if state.restoreIdentity then state.restoreIdentity() end
 				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = "  [Stage] Queuing " .. tostring(mId) end) end
@@ -2638,6 +2654,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				recordPreRunServer()
 				if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Starting " .. tostring(state.towerId) end) end
 				pcall(function() ts:InvokeServer(state.towerId) end)
+				if state.restoreIdentity then state.restoreIdentity() end
 			end
 		end
 	end
@@ -2887,7 +2904,7 @@ local function createDropdown(opts)
 		addCorner(popup, 9) addStroke(popup, THEME.accentSoft, 0.55)
 		activePopup = popup
 
-		local scrollTop, renderItems = 2
+		local scrollTop, renderItems = 2, nil
 		if opts.multi then
 			local bar = Instance.new("Frame") bar.Position, bar.Size, bar.BackgroundTransparency, bar.ZIndex, bar.Parent = UDim2.fromOffset(4,4), UDim2.new(1,-8,0,22), 1, 51, popup
 			local function mBtn(t, xs, ws, bg, cb)
@@ -3257,11 +3274,16 @@ end
 
 -- 9. CONFIG PAGE
 do
-	local cfgL, cfgR = createCard(pages.Config, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(pages.Config, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+	local cfgSubBar = Instance.new("Frame", pages.Config) cfgSubBar.Size, cfgSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
+	local cfgSubViews, cfgSubBtns = {}, {}
+	local gV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "General", "General", 1, 2, state.configSubTab, function(k) state.configSubTab=k end)
+	local aV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "AfkBot", "AFK BOT", 2, 2, state.configSubTab, function(k) state.configSubTab=k end)
+
+	local cfgL, cfgR = createCard(gV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(gV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createToggleRow(cfgL, "Auto Execute on Teleport", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.autoExecuteOnTeleport, THEME.green, function(v) state.autoExecuteOnTeleport=v syncAutoExecuteSetup() statusBadge.Text = v and "  Auto-Execute Enabled" or "  Auto-Execute Disabled" end)
 	createPrimaryButton(cfgL, "Save All Settings Now", UDim2.fromOffset(8,52), UDim2.new(1,-16,0,30), THEME.accent, function() local ok,err=saveConfig() statusBadge.Text = ok and "  Config saved!" or ("  Save error: "..tostring(err)) end)
 	createPrimaryButton(cfgL, "Queue Teleport Reload Now", UDim2.fromOffset(8,88), UDim2.new(1,-16,0,30), THEME.control, function() statusBadge.Text = queueTeleportReload() and "  Queued reload!" or "  queue_on_teleport unavailable" end)
-	mkLbl(cfgL, UDim2.fromOffset(10,126), UDim2.new(1,-20,1,-134), "Auto Execute stores settings in ACXStudio/config.json and resumes active farms, raids & priority order across teleports.", THEME.muted, 11, true)
+	mkLbl(cfgL, UDim2.fromOffset(10,126), UDim2.new(1,-20,1,-134), "Auto Execute stores settings in ACXStudio/config.json and resumes active farms, raids, AFK stats & priority order across teleports.", THEME.muted, 11, true)
 	mkLbl(cfgR, UDim2.fromOffset(10,6), UDim2.new(1,-20,0,22), "Task Priority (Drag rows to reorder, #1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
 	uiRefs.taskScroll = Instance.new("ScrollingFrame", cfgR)
 	uiRefs.taskScroll.Position, uiRefs.taskScroll.Size, uiRefs.taskScroll.BackgroundColor3, uiRefs.taskScroll.BackgroundTransparency, uiRefs.taskScroll.BorderSizePixel, uiRefs.taskScroll.ScrollBarThickness, uiRefs.taskScroll.CanvasSize = UDim2.fromOffset(8,30), UDim2.new(1,-16,1,-38), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(uiRefs.taskScroll, 8) addStroke(uiRefs.taskScroll, THEME.border, 0.90)
@@ -3312,6 +3334,123 @@ do
 		sc.CanvasSize = UDim2.fromOffset(0, #list * (rowH + 4) + 8)
 	end
 	uiRefs.rebuildTaskPriorityUI()
+
+	local afkL, afkR = createCard(aV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(aV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+	createToggleRow(afkL, "Black Screen (Disable 3D Render)", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.afkBlackScreen, THEME.green, function(v)
+		state.afkBlackScreen = v
+		state.applyAfkBlackScreen(v)
+		saveConfig()
+		statusBadge.Text = v and "  AFK Black Screen: ON" or "  AFK Black Screen: OFF"
+	end)
+	createPrimaryButton(afkL, "Reset AFK Stats", UDim2.fromOffset(8,52), UDim2.new(1,-16,0,30), THEME.red, function()
+		state.resetAfkStats()
+		statusBadge.Text = "  AFK Stats Reset!"
+	end)
+	mkLbl(afkL, UDim2.fromOffset(10,92), UDim2.new(1,-20,1,-100), "Disables 3D rendering and hides game UIs while keeping Zck Hub & AFK stats visible to save CPU/GPU across multiple Roblox tabs.\n\nAFK time and farmed Gems / Gold / Raid Medals stay saved across server hops & teleports.", THEME.muted, 11, true)
+	uiRefs.afkBotSummaryLbl = mkLbl(afkR, UDim2.fromOffset(12,12), UDim2.new(1,-24,1,-24), "AFK Time: 00:00:00\nGems Farmed: +0\nGold Farmed: +0\nRaid Medals: +0", Color3.fromRGB(147,197,253), 13, true, Enum.Font.GothamSemibold)
+
+	uiRefs.afkStatsHud = Instance.new("Frame", screenGui)
+	uiRefs.afkStatsHud.Name = "ZckAfkStatsHud"
+	uiRefs.afkStatsHud.Position = UDim2.new(0, 18, 1, -134)
+	uiRefs.afkStatsHud.Size = UDim2.fromOffset(270, 116)
+	uiRefs.afkStatsHud.BackgroundTransparency = 1
+	uiRefs.afkStatsHud.Visible = false
+	uiRefs.afkStatsHud.ZIndex = 10
+	uiRefs.afkStatsHudLbl = mkLbl(uiRefs.afkStatsHud, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0), "AFK Time: 00:00:00\nGems: +0\nGold: +0\nRaid Medals: +0", THEME.text, 15, true, Enum.Font.GothamBold)
+	uiRefs.afkStatsHudLbl.TextStrokeTransparency = 0.25
+
+	local function fmtCommas(n)
+		local s = tostring(math.floor(tonumber(n) or 0))
+		while true do
+			local ns, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+			s = ns
+			if k == 0 then break end
+		end
+		return s
+	end
+
+	function state.applyAfkBlackScreen(enabled)
+		local rs = game:GetService("RunService")
+		if enabled then
+			pcall(function() rs:Set3dRenderingEnabled(false) end)
+			state.afkLastTickAt = os.clock()
+			if PlayerGui then
+				for _, g in ipairs(PlayerGui:GetChildren()) do
+					if g:IsA("ScreenGui") and g ~= screenGui and g.Enabled then
+						state.afkHiddenGuis[g] = true
+						g.Enabled = false
+					end
+				end
+			end
+			if uiRefs.afkStatsHud then uiRefs.afkStatsHud.Visible = true end
+		else
+			pcall(function() rs:Set3dRenderingEnabled(true) end)
+			for g in pairs(state.afkHiddenGuis or {}) do
+				if g and g.Parent and g:IsA("ScreenGui") then
+					pcall(function() g.Enabled = true end)
+				end
+			end
+			state.afkHiddenGuis = {}
+			if uiRefs.afkStatsHud then uiRefs.afkStatsHud.Visible = false end
+		end
+	end
+
+	function state.resetAfkStats()
+		state.afkSessionSeconds = 0
+		state.afkEarnedGems = 0
+		state.afkEarnedGold = 0
+		state.afkEarnedMedals = 0
+		local snap = getDataSnapshot()
+		local it = snap and snap.Items or {}
+		state.afkLastGems = tonumber(it.gems) or 0
+		state.afkLastGold = tonumber(it.gold) or 0
+		state.afkLastMedals = tonumber(it.raid_medal) or 0
+		state.afkLastTickAt = os.clock()
+		saveConfig()
+		if state.updateAfkStats then state.updateAfkStats() end
+	end
+
+	function state.updateAfkStats()
+		local now = os.clock()
+		local dt = (state.afkLastTickAt and state.afkLastTickAt > 0) and math.clamp(now - state.afkLastTickAt, 0, 5) or 0
+		state.afkLastTickAt = now
+		if state.afkBlackScreen then
+			state.afkSessionSeconds = (state.afkSessionSeconds or 0) + dt
+			if PlayerGui then
+				for _, g in ipairs(PlayerGui:GetChildren()) do
+					if g:IsA("ScreenGui") and g ~= screenGui and g.Enabled then
+						state.afkHiddenGuis[g] = true
+						g.Enabled = false
+					end
+				end
+			end
+		end
+		local snap = getDataSnapshot()
+		if snap and snap.Items then
+			local it = snap.Items
+			local g, gd, rm = tonumber(it.gems) or 0, tonumber(it.gold) or 0, tonumber(it.raid_medal) or 0
+			if state.afkBlackScreen then
+				if state.afkLastGems ~= nil and g > state.afkLastGems then state.afkEarnedGems = (state.afkEarnedGems or 0) + (g - state.afkLastGems) end
+				if state.afkLastGold ~= nil and gd > state.afkLastGold then state.afkEarnedGold = (state.afkEarnedGold or 0) + (gd - state.afkLastGold) end
+				if state.afkLastMedals ~= nil and rm > state.afkLastMedals then state.afkEarnedMedals = (state.afkEarnedMedals or 0) + (rm - state.afkLastMedals) end
+			end
+			state.afkLastGems, state.afkLastGold, state.afkLastMedals = g, gd, rm
+		end
+		if state.afkBlackScreen and (now - (state.afkLastSaveAt or 0)) >= 5 then
+			state.afkLastSaveAt = now
+			saveConfig()
+		end
+		local sec = math.floor(state.afkSessionSeconds or 0)
+		local tStr = string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+		local txt = string.format("AFK Time: %s\nGems: +%s\nGold: +%s\nRaid Medals: +%s",
+			tStr, fmtCommas(state.afkEarnedGems), fmtCommas(state.afkEarnedGold), fmtCommas(state.afkEarnedMedals))
+		if uiRefs.afkStatsHudLbl then uiRefs.afkStatsHudLbl.Text = txt end
+		if uiRefs.afkBotSummaryLbl then uiRefs.afkBotSummaryLbl.Text = txt end
+	end
+
+	if state.afkBlackScreen then
+		state.applyAfkBlackScreen(true)
+	end
 end
 
 -- Live Refresh & Controls
@@ -3320,6 +3459,7 @@ local function updateLiveLabels()
 	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
 	uiRefs.traitUnitDropdown.refresh() uiRefs.unitDropdown.refresh()
 	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
+	if state.updateAfkStats then state.updateAfkStats() end
 	local objs = parseQuestObjectives()
 	uiRefs.questPreviewLbl.Text = #objs > 0 and ("Quest: " .. objs[1].text) or "Quest: (none detected)"
 	local rem = state.bossCooldownEnd - os.clock()
@@ -3360,6 +3500,7 @@ end)
 local function shutdownHub(shouldRetreat)
 	closeActiveDropdown() state.running=false state.autoFarm=false state.fullAutoQuest=false state.autoGetQuests=false
 	state.autoBoss=false state.autoSummon=false state.autoTraitReroll=false state.autoStatReroll=false state.autoEquipBestBase=false state.autoRaid=false state.autoStage=false state.autoTower=false
+	if state.applyAfkBlackScreen then state.applyAfkBlackScreen(false) end
 	cancelActiveTween() if shouldRetreat then retreatUnits() end for _, c in ipairs(state.connections) do pcall(function() c:Disconnect() end) end pcall(function() screenGui:Destroy() end)
 end
 do
@@ -3409,6 +3550,8 @@ updateLiveLabels()
 task.spawn(function()
 	while state.running do
 		local okF, errF = xpcall(function()
+			if not state.running then return end
+			if state.restoreIdentity then state.restoreIdentity() end
 			if state.skipAnimation and state.autoSummon then dismissBannerCutsceneOverlay() end
 			if state.towerAutoClaim then state.dismissResourcesGetPopup(statusBadge) end
 			if state.autoSummon and (os.clock() - state.lastSummonTime) >= state.summonDelay then state.lastSummonTime = os.clock() runOneSummon(statusBadge) end
@@ -3428,6 +3571,8 @@ local lastUiRefresh, lastDropScan = 0, 0
 task.spawn(function()
 	while state.running do
 		local okM, errM = xpcall(function()
+			if not state.running then return end
+			if state.restoreIdentity then state.restoreIdentity() end
 			if (os.clock() - lastUiRefresh) >= 1.2 then lastUiRefresh = os.clock() updateLiveLabels() end
 			if state.autoCollectDrops and (os.clock() - lastDropScan) >= 0.75 then lastDropScan = os.clock() scanAndCollectFieldDrops() end
 			if state.autoClaimFinishedQuests and (os.clock() - state.lastClaimQuestCheck) >= 2.0 then
@@ -3436,6 +3581,8 @@ task.spawn(function()
 			end
 			local gm = workspace:GetAttribute("GamemodeId") or "overworld"
 			if state.autoRaid or state.autoStage or state.autoTower or (state.fullAutoQuest and state.includeStageQuests) then stepAutoRaidAndStage(statusBadge) end
+			if not state.running then return end
+			if state.restoreIdentity then state.restoreIdentity() end
 			if gm == "overworld" then
 				local topTask = state.getActivePriorityTask and state.getActivePriorityTask() or nil
 				local raidOnWait = state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()
