@@ -197,7 +197,16 @@ local state = {
 	autoEquipBestBase = false, lastEquipCheck = 0,
 	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
-	lastRaidAction = 0, lastIntermissionVoted = "",
+	lastRaidAction = 0, lastIntermissionVoted = "", raidCooldownEnd = 0, raidWaitFallbackFarm = true, raidWaitWarped = false,
+	taskPriority = { "autoRaid", "autoStage", "autoTower", "autoBoss", "fullAutoQuest", "autoFarm" },
+	TASK_META = {
+		autoRaid = "Auto Raid",
+		autoStage = "Raid(Quest)",
+		autoTower = "Auto Tower",
+		autoBoss = "Auto Overworld Boss",
+		fullAutoQuest = "Full Auto Quest",
+		autoFarm = "Auto Farm",
+	},
 	autoTower = false, towerId = "infinite", towerAutoStart = true, towerAutoEngage = true, towerAutoClaim = true,
 	pendingTowerResult = nil, lastTowerAction = 0,
 	autoStage = false, stageMissionId = "alien_rescue", stageAutoStart = true, stageAutoEngage = true,
@@ -218,7 +227,7 @@ local PERSIST_KEYS = {
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
-	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
+	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidWaitFallbackFarm","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","preRunPlaceId","preRunJobId","pendingPostRunReturn",
@@ -250,6 +259,15 @@ local function loadConfig()
 	if not okD or type(dec) ~= "table" then return false end
 	for _, k in ipairs(PERSIST_KEYS) do
 		if dec[k] ~= nil then state[k] = dec[k] end
+	end
+	if type(state.taskPriority) ~= "table" or #state.taskPriority == 0 then
+		state.taskPriority = { "autoRaid", "autoStage", "autoTower", "autoBoss", "fullAutoQuest", "autoFarm" }
+	else
+		local seenT = {}
+		for _, id in ipairs(state.taskPriority) do seenT[id] = true end
+		for _, id in ipairs({ "autoRaid", "autoStage", "autoTower", "autoBoss", "fullAutoQuest", "autoFarm" }) do
+			if not seenT[id] then table.insert(state.taskPriority, id) end
+		end
 	end
 	if type(state.abilitySlots) == "table" then
 		local fixed = {}
@@ -1006,6 +1024,15 @@ do
 		local rr = net:FindFirstChild("Gamemode_RunReset")
 		if rr and rr:IsA("RemoteEvent") then
 			table.insert(state.connections, rr.OnClientEvent:Connect(function() state.pendingTowerResult = nil end))
+		end
+		local dr = net:FindFirstChild("Departure_Refused")
+		if dr and dr:IsA("RemoteEvent") then
+			table.insert(state.connections, dr.OnClientEvent:Connect(function(a1, a2)
+				if state.checkRaidWaitFromReasons then
+					state.checkRaidWaitFromReasons(a1)
+					state.checkRaidWaitFromReasons(a2)
+				end
+			end))
 		end
 	end
 	for _, c in ipairs({ workspace, workspace:FindFirstChild("Effects") }) do
@@ -2323,6 +2350,84 @@ function state.dismissResourcesGetPopup(statusLabel)
 	return true
 end
 
+function state.checkRaidWaitFromReasons(reasons)
+	if not reasons then return false end
+	local prMod = safeRequire(Shared and Shared:FindFirstChild("PartyRules"))
+	local list = (type(reasons) == "table" and (#reasons > 0 or reasons[1] ~= nil)) and reasons or { reasons }
+	local foundSecs = nil
+	for _, r in ipairs(list) do
+		local isWait = false
+		if prMod and prMod.isRaidWaitReason and type(r) == "table" then
+			local okW, resW = pcall(prMod.isRaidWaitReason, r)
+			if okW and resW then isWait = true end
+		end
+		local timeTbl = type(r) == "table" and (type(r.args) == "table" and r.args or (type(r.params) == "table" and r.params)) or nil
+		local timeStr = (timeTbl and tostring(timeTbl.time or "")) or ""
+		local txt = type(r) == "string" and r or (type(r) == "table" and tostring(r.template or r.text or r.message or "")) or ""
+		local low = txt:lower()
+		if low:find("raid ready in") or low:find("refills in") or low:find("cooldown") then isWait = true end
+		if isWait then
+			local src = (timeStr ~= "" and timeStr) or txt
+			local h, m, s = src:match("(%d+):(%d+):(%d+)")
+			if h and m and s then
+				foundSecs = tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+			else
+				local m2, s2 = src:match("(%d+):(%d+)")
+				if m2 and s2 then
+					foundSecs = tonumber(m2) * 60 + tonumber(s2)
+				else
+					foundSecs = 600
+				end
+			end
+			break
+		end
+	end
+	if foundSecs and foundSecs > 0 then
+		state.raidCooldownEnd = os.clock() + foundSecs
+		return true, foundSecs
+	end
+	return false
+end
+
+function state.warpToChampionCity(statusLabel)
+	if state.raidWaitWarped then return false end
+	state.raidWaitWarped = true
+	if LocalPlayer:GetAttribute("OverworldWorldId") == "champion_city" then return false end
+	local ok = ClientHubWarpService and ClientHubWarpService.Warp and pcall(ClientHubWarpService.Warp, "Summon")
+	if not ok then
+		local net = ReplicatedStorage:FindFirstChild("Network")
+		local hw = net and net:FindFirstChild("HubWarp_Request")
+		if hw and hw:IsA("RemoteFunction") then
+			ok = pcall(function() hw:InvokeServer("Summon") end)
+		end
+		if not ok then
+			local tr = net and net:FindFirstChild("Overworld_Travel")
+			if tr and tr:IsA("RemoteFunction") then pcall(function() tr:InvokeServer("champion_city") end) end
+		end
+	end
+	if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Cooldown -> Champion City" end) end
+	return true
+end
+
+function state.getActivePriorityTask()
+	for _, tid in ipairs(state.taskPriority or {}) do
+		if tid == "autoRaid" then
+			if state.autoRaid and (state.raidCooldownEnd or 0) <= os.clock() then return "autoRaid" end
+		elseif tid == "autoStage" then
+			if state.autoStage or (state.fullAutoQuest and state.includeStageQuests) then return "autoStage" end
+		elseif tid == "autoTower" then
+			if state.autoTower then return "autoTower" end
+		elseif tid == "autoBoss" then
+			if state.autoBoss and os.clock() >= (state.bossCooldownEnd or 0) then return "autoBoss" end
+		elseif tid == "fullAutoQuest" then
+			if state.fullAutoQuest then return "fullAutoQuest" end
+		elseif tid == "autoFarm" then
+			if state.autoFarm then return "autoFarm" end
+		end
+	end
+	return nil
+end
+
 local function stepAutoRaidAndStage(statusLabel)
 	local gm = workspace:GetAttribute("GamemodeId") or "overworld"
 	if state.autoSkipCutscenes and (gm == "stage" or gm == "raid") then skipStageCutscenesStep() end
@@ -2330,6 +2435,8 @@ local function stepAutoRaidAndStage(statusLabel)
 		if not state.pendingPostRunReturn then state.pendingPostRunReturn = true saveConfig() end
 	end
 	if gm == "raid" and state.autoRaid then
+		state.raidCooldownEnd = 0
+		state.raidWaitWarped = false
 		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
 			state.lastChestCheck = os.clock()
 			openEligibleChests("All", state.openKeyChests, statusLabel)
@@ -2383,35 +2490,63 @@ local function stepAutoRaidAndStage(statusLabel)
 		state.lastRaidAction = os.clock()
 		local net = ReplicatedStorage:FindFirstChild("Network")
 		local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
-		if state.autoRaid and (state.raidAutoStart or true) and net then
-			recordPreRunServer()
-			local candidates = {}
-			if state.raidBaseId == "offered" and RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
-				local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
-				if okP and type(pL) == "table" then
-					for _, pr in ipairs(pL) do if pr.baseId then table.insert(candidates, pr.baseId) end end
+		if state.autoRaid and (state.raidCooldownEnd or 0) > os.clock() and not state.raidWaitWarped then
+			state.warpToChampionCity(statusLabel)
+		end
+		if (state.raidCooldownEnd or 0) <= os.clock() then
+			state.raidWaitWarped = false
+		end
+		local topTask = state.getActivePriorityTask()
+		if topTask == "autoRaid" and state.autoRaid and (state.raidAutoStart or true) and net then
+			if (state.raidCooldownEnd or 0) > os.clock() then
+				if statusLabel and not state.autoFarm and not state.fullAutoQuest and not state.autoBoss then
+					local rem = math.max(0, math.ceil(state.raidCooldownEnd - os.clock()))
+					pcall(function() statusLabel.Text = string.format("  [Raid] Cooldown %d:%02d", math.floor(rem / 60), rem % 60) end)
 				end
-			elseif state.raidBaseId and state.raidBaseId ~= "offered" then
-				table.insert(candidates, state.raidBaseId)
-			end
-			if #candidates == 0 then table.insert(candidates, "marines") end
-			local chosenBase = candidates[1]
-			for _, bId in ipairs(candidates) do
-				chosenBase = bId
-				if ClientLobbyService and ClientLobbyService.SetChosenChallenge then
-					pcall(ClientLobbyService.SetChosenChallenge, bId, state.raidTier)
-				elseif net:FindFirstChild("Lobby_SetChosenChallenge") then
-					pcall(function() net.Lobby_SetChosenChallenge:FireServer(bId, state.raidTier) end)
+			else
+				recordPreRunServer()
+				local candidates = {}
+				if state.raidBaseId == "offered" and RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
+					local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
+					if okP and type(pL) == "table" then
+						for _, pr in ipairs(pL) do if pr.baseId then table.insert(candidates, pr.baseId) end end
+					end
+				elseif state.raidBaseId and state.raidBaseId ~= "offered" then
+					table.insert(candidates, state.raidBaseId)
 				end
-				task.wait(0.25)
-				local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
-				local blk = curLob and curLob.memberBlockReasons
-				if type(blk) ~= "table" or #blk == 0 then break end
+				if #candidates == 0 then table.insert(candidates, "marines") end
+				local chosenBase, hitWait = candidates[1], false
+				for _, bId in ipairs(candidates) do
+					chosenBase = bId
+					if ClientLobbyService and ClientLobbyService.SetChosenChallenge then
+						pcall(ClientLobbyService.SetChosenChallenge, bId, state.raidTier)
+					elseif net:FindFirstChild("Lobby_SetChosenChallenge") then
+						pcall(function() net.Lobby_SetChosenChallenge:FireServer(bId, state.raidTier) end)
+					end
+					task.wait(0.25)
+					local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
+					local blk = curLob and curLob.memberBlockReasons
+					if state.checkRaidWaitFromReasons and state.checkRaidWaitFromReasons(blk) then
+						hitWait = true
+						break
+					end
+					if type(blk) ~= "table" or #blk == 0 then break end
+				end
+				if hitWait then
+					if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, false) end
+					if net:FindFirstChild("Lobby_Leave") then pcall(function() net.Lobby_Leave:FireServer() end) end
+					state.warpToChampionCity(statusLabel)
+					if statusLabel then
+						local rem = math.max(0, math.ceil((state.raidCooldownEnd or 0) - os.clock()))
+						pcall(function() statusLabel.Text = string.format("  [Raid] 10m CD (%d:%02d) -> Champion City", math.floor(rem / 60), rem % 60) end)
+					end
+					return
+				end
+				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
+				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
+				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Raid] Queuing %s (T%d)", tostring(chosenBase), state.raidTier) end) end
 			end
-			if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
-			elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
-			if statusLabel then pcall(function() statusLabel.Text = string.format("  [Raid] Queuing %s (T%d)", tostring(chosenBase), state.raidTier) end) end
-		elseif (state.autoStage or (state.fullAutoQuest and state.includeStageQuests)) and (state.stageAutoStart or state.autoStage) and net then
+		elseif topTask == "autoStage" and (state.autoStage or (state.fullAutoQuest and state.includeStageQuests)) and (state.stageAutoStart or state.autoStage) and net then
 			local mId = state.autoStage and state.stageMissionId or nil
 			if not mId and QuestsConfig and QuestsConfig.getQuest then
 				local snap = getDataSnapshot()
@@ -2442,7 +2577,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = "  [Stage] Queuing " .. tostring(mId) end) end
 			end
-		elseif state.autoTower and state.towerAutoStart and net then
+		elseif topTask == "autoTower" and state.autoTower and state.towerAutoStart and net then
 			local ts = net:FindFirstChild("Tower_Start")
 			if ts and (os.clock() - state.lastTowerAction) >= 4 then
 				state.lastTowerAction = os.clock()
@@ -2989,6 +3124,8 @@ do
 	createStateButton(rL, "Auto Raid", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoRaid")
 	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() if state.raidBaseId=="offered" then return "Today's Offered" end local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(state.raidBaseId) return (b and b.displayName) or state.raidBaseId end })
 	createDropdown({ parent=rL, title="Tier", pos=UDim2.fromOffset(8,80), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidTier", getItems=getRaidTierChoices, getDisplayText=function() return state.raidTier==0 and "Intro (0)" or ("Tier "..state.raidTier) end })
+	createToggleRow(rL, "Farm Other on Raid Wait", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.raidWaitFallbackFarm, THEME.amber, function(v) state.raidWaitFallbackFarm=v end)
+	uiRefs.raidCooldownLbl = mkLbl(rL, UDim2.fromOffset(10,152), UDim2.new(1,-20,0,24), "Raid Status: Ready", THEME.muted, 11, false, Enum.Font.GothamSemibold)
 	createToggleRow(rR, "Auto-Start Raid Lobby", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.raidAutoStart, THEME.green, function(v) state.raidAutoStart=v end)
 	createToggleRow(rR, "Auto-Engage Waves & TP", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.raidAutoEngage, THEME.green, function(v) state.raidAutoEngage=v end)
 	createToggleRow(rR, "Auto-Vote Boons (Priority)", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.autoVoteBoons, THEME.green, function(v) state.autoVoteBoons=v end)
@@ -3071,7 +3208,57 @@ do
 	createToggleRow(cfgL, "Auto Execute on Teleport", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.autoExecuteOnTeleport, THEME.green, function(v) state.autoExecuteOnTeleport=v syncAutoExecuteSetup() statusBadge.Text = v and "  Auto-Execute Enabled" or "  Auto-Execute Disabled" end)
 	createPrimaryButton(cfgL, "Save All Settings Now", UDim2.fromOffset(8,52), UDim2.new(1,-16,0,30), THEME.accent, function() local ok,err=saveConfig() statusBadge.Text = ok and "  Config saved!" or ("  Save error: "..tostring(err)) end)
 	createPrimaryButton(cfgL, "Queue Teleport Reload Now", UDim2.fromOffset(8,88), UDim2.new(1,-16,0,30), THEME.control, function() statusBadge.Text = queueTeleportReload() and "  Queued reload!" or "  queue_on_teleport unavailable" end)
-	mkLbl(cfgR, UDim2.fromOffset(10,10), UDim2.new(1,-20,1,-20), "Auto Execute stores settings in ACXStudio/config.json and uses ACXStudio/autofarm_main.luau + queue_on_teleport so active farms, raids & stages resume seamlessly across Raids, Stages, Server Hops & Reconnects.", THEME.muted, 11, true)
+	mkLbl(cfgL, UDim2.fromOffset(10,126), UDim2.new(1,-20,1,-134), "Auto Execute stores settings in ACXStudio/config.json and resumes active farms, raids & priority order across teleports.", THEME.muted, 11, true)
+	mkLbl(cfgR, UDim2.fromOffset(10,6), UDim2.new(1,-20,0,22), "Task Priority (Drag rows to reorder, #1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
+	uiRefs.taskScroll = Instance.new("ScrollingFrame", cfgR)
+	uiRefs.taskScroll.Position, uiRefs.taskScroll.Size, uiRefs.taskScroll.BackgroundColor3, uiRefs.taskScroll.BackgroundTransparency, uiRefs.taskScroll.BorderSizePixel, uiRefs.taskScroll.ScrollBarThickness, uiRefs.taskScroll.CanvasSize = UDim2.fromOffset(8,30), UDim2.new(1,-16,1,-38), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(uiRefs.taskScroll, 8) addStroke(uiRefs.taskScroll, THEME.border, 0.90)
+	uiRefs.taskRowWidgets = {}
+	uiRefs.refreshTaskPriorityStatus = function()
+		for tid, w in pairs(uiRefs.taskRowWidgets or {}) do
+			local on = state[tid] == true
+			if w.hnd and w.hnd.Parent then w.hnd.TextColor3 = on and THEME.green or THEME.text end
+			if w.stLbl and w.stLbl.Parent then
+				w.stLbl.Text = on and "ON" or "OFF"
+				w.stLbl.TextColor3 = on and THEME.green or THEME.muted
+			end
+		end
+	end
+	uiRefs.rebuildTaskPriorityUI = function()
+		local sc = uiRefs.taskScroll
+		for _, c in ipairs(sc:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+		uiRefs.taskRowWidgets = {}
+		local list, rowH = state.taskPriority, 28
+		for idx, tid in ipairs(list) do
+			local row = Instance.new("Frame", sc)
+			row.Position, row.Size, row.BackgroundColor3, row.BorderSizePixel = UDim2.fromOffset(4, (idx-1)*(rowH+4)+4), UDim2.new(1,-12,0,rowH), THEME.control, 0 addCorner(row, 6)
+			local lbl = (state.TASK_META and state.TASK_META[tid]) or tid
+			local hnd = Instance.new("TextButton", row)
+			hnd.Size, hnd.BackgroundTransparency, hnd.Text, hnd.TextColor3, hnd.Font, hnd.TextSize, hnd.TextXAlignment =
+				UDim2.new(1,-44,1,0), 1, string.format("  ::  #%d  %s", idx, lbl), state[tid] and THEME.green or THEME.text, Enum.Font.GothamSemibold, 11, Enum.TextXAlignment.Left
+			local stLbl = mkLbl(row, UDim2.new(1,-42,0,0), UDim2.fromOffset(38,rowH), state[tid] and "ON" or "OFF", state[tid] and THEME.green or THEME.muted, 10, false, Enum.Font.GothamBold, Enum.TextXAlignment.Right)
+			uiRefs.taskRowWidgets[tid] = { hnd = hnd, stLbl = stLbl }
+			hnd.InputBegan:Connect(function(inp)
+				if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+				local stI, curI = idx, idx row.BackgroundColor3 = THEME.accent row.ZIndex = 20
+				local mc, ec
+				mc = UserInputService.InputChanged:Connect(function(mi)
+					if mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch then
+						local ni = math.clamp(math.floor(((mi.Position.Y - sc.AbsolutePosition.Y) + sc.CanvasPosition.Y) / (rowH + 4)) + 1, 1, #list)
+						if ni ~= curI then curI = ni row.Position = UDim2.fromOffset(4, (curI - 1) * (rowH + 4) + 4) end
+					end
+				end)
+				ec = UserInputService.InputEnded:Connect(function(ei)
+					if ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch then
+						mc:Disconnect() ec:Disconnect()
+						if curI ~= stI then local mv = table.remove(list, stI) table.insert(list, curI, mv) saveConfig() end
+						uiRefs.rebuildTaskPriorityUI()
+					end
+				end)
+			end)
+		end
+		sc.CanvasSize = UDim2.fromOffset(0, #list * (rowH + 4) + 8)
+	end
+	uiRefs.rebuildTaskPriorityUI()
 end
 
 -- Live Refresh & Controls
@@ -3079,6 +3266,7 @@ local function updateLiveLabels()
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
 	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
 	uiRefs.traitUnitDropdown.refresh() uiRefs.unitDropdown.refresh()
+	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
 	local objs = parseQuestObjectives()
 	uiRefs.questPreviewLbl.Text = #objs > 0 and ("Quest: " .. objs[1].text) or "Quest: (none detected)"
 	local rem = state.bossCooldownEnd - os.clock()
@@ -3196,17 +3384,33 @@ task.spawn(function()
 			local gm = workspace:GetAttribute("GamemodeId") or "overworld"
 			if state.autoRaid or state.autoStage or state.autoTower or (state.fullAutoQuest and state.includeStageQuests) then stepAutoRaidAndStage(statusBadge) end
 			if gm == "overworld" then
-				if state.autoOpenChests and not state.isDoingBossRun and not state.isDoingQuestAction and (os.clock() - state.lastChestCheck) >= 2.5 then
+				local topTask = state.getActivePriorityTask and state.getActivePriorityTask() or nil
+				local raidOnWait = state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()
+				if raidOnWait and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
+				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower")
+				if raidOnWait and state.raidWaitFallbackFarm == false then allowOther = false topTask = nil end
+				if uiRefs.raidCooldownLbl then
+					if raidOnWait then
+						local rem = math.max(0, math.ceil(state.raidCooldownEnd - os.clock()))
+						uiRefs.raidCooldownLbl.Text = string.format("Raid Wait: %d:%02d%s", math.floor(rem / 60), rem % 60, allowOther and (" -> " .. tostring(topTask or "Idle")) or "")
+						uiRefs.raidCooldownLbl.TextColor3 = THEME.amber
+					else
+						uiRefs.raidCooldownLbl.Text = "Raid Status: Ready"
+						uiRefs.raidCooldownLbl.TextColor3 = THEME.muted
+					end
+				end
+				if allowOther and state.autoOpenChests and not state.isDoingBossRun and not state.isDoingQuestAction and (os.clock() - state.lastChestCheck) >= 2.5 then
 					state.lastChestCheck = os.clock() openEligibleChests(resolveWorldName(state.farmWorld), state.openKeyChests, statusBadge)
 				end
-				if state.autoBoss and not state.isDoingBossRun and not state.isDoingQuestAction and os.clock() >= state.bossCooldownEnd then
+				if topTask == "autoBoss" and state.autoBoss and not state.isDoingBossRun and not state.isDoingQuestAction and os.clock() >= state.bossCooldownEnd then
 					runOverworldBossCycle(statusBadge)
 				end
-				if state.autoGetQuests and not state.isDoingQuestAction and not state.isDoingBossRun and (os.clock() - state.lastQuestCheck) >= state.questCheckInterval then
+				if allowOther and state.autoGetQuests and not state.isDoingQuestAction and not state.isDoingBossRun and (os.clock() - state.lastQuestCheck) >= state.questCheckInterval then
 					state.lastQuestCheck = os.clock() runAutoGetQuests(statusBadge)
 				end
 			end
-			if gm == "overworld" and (state.autoFarm or state.fullAutoQuest) and not state.isDoingQuestAction and not state.isDoingBossRun then
+			local activeTaskNow = (gm == "overworld" and state.getActivePriorityTask) and state.getActivePriorityTask() or nil
+			if gm == "overworld" and (activeTaskNow == "autoFarm" or activeTaskNow == "fullAutoQuest") and (not ((state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()) and state.raidWaitFallbackFarm == false)) and (state.autoFarm or state.fullAutoQuest) and not state.isDoingQuestAction and not state.isDoingBossRun then
 				local char, _, hrp = getCharacterParts()
 				if char and hrp then
 					local activeQKws, activeQWorld, allowAnyMob, skipCombat = nil, nil, false, false
