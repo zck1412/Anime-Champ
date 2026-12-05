@@ -2288,7 +2288,31 @@ local function stepAutoRaidAndStage(statusLabel)
 		end
 		return
 	end
+local lastResourcesGetDismiss = 0
+local function dismissResourcesGetPopup(statusLabel)
+	if (os.clock() - lastResourcesGetDismiss) < 0.35 then return false end
+	local rg = PlayerGui and PlayerGui:FindFirstChild("ResourcesGet")
+	if not (rg and rg:IsA("ScreenGui") and rg.Enabled) then return false end
+	local inner = rg:FindFirstChild("ResourcesGet")
+	local popup = inner and inner:FindFirstChild("ResourcesGetPopup")
+	local content = popup and popup:FindFirstChild("Content")
+	if not (content and content:IsA("GuiObject") and content.Visible) then return false end
+	local hitbox = content:FindFirstChild("CloseHitbox")
+	if not (hitbox and hitbox:IsA("GuiButton") and hitbox.Visible and hitbox.Active) then return false end
+	lastResourcesGetDismiss = os.clock()
+	if not clickGuiButton(hitbox) then
+		pcall(function()
+			local pos = hitbox.AbsolutePosition + (hitbox.AbsoluteSize * 0.5)
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+		end)
+	end
+	if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Continued past result popup" end) end
+	return true
+end
+
 	if gm == "tower" and state.autoTower then
+		if state.towerAutoClaim and dismissResourcesGetPopup(statusLabel) then return end
 		if state.pendingTowerResult and state.towerAutoClaim and type(state.pendingTowerResult) == "table" and state.pendingTowerResult.runId then
 			local tc = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Tower_Claim")
 			if tc then
@@ -2296,6 +2320,9 @@ local function stepAutoRaidAndStage(statusLabel)
 				state.pendingTowerResult = nil
 				pcall(function() tc:InvokeServer(rid) end)
 				if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Claimed floor rewards" end) end
+				task.delay(0.6, function()
+					if state.running and state.towerAutoClaim then dismissResourcesGetPopup(statusLabel) end
+				end)
 			end
 			return
 		end
@@ -2921,7 +2948,7 @@ do
 	local rV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Raid", "Raid", 1, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 	local bV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Boons", "Boons", 2, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 	local twV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Tower", "Tower", 3, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
-	local stV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Stage", "Stage", 4, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
+	local stV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Stage", "Raid(Quest)", 4, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 	local svV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Server", "Server", 5, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 
 	local rL, rR = createCard(rV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(rV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
@@ -2986,10 +3013,10 @@ do
 
 	do
 		local stL, stR = createCard(stV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(stV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
-		createStateButton(stL, "Auto Stage / Missions", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoStage")
+		createStateButton(stL, "Raid(Quest)", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoStage")
 		createDropdown({ parent=stL, title="Mission", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="stageMissionId", getItems=getStageMissionChoices, getDisplayText=function() local ok,m=pcall(function() return MissionsConfig and MissionsConfig.get(state.stageMissionId) end) return (ok and m and (m.name or m.title)) or tostring(state.stageMissionId) end })
 		createDropdown({ parent=stL, title="End Vote", pos=UDim2.fromOffset(8,80), size=UDim2.new(1,-16,0,28), multi=false, stateKey="afterMatchVote", getItems=function() return CHOICES.AFTER_MATCH_VOTE end, getDisplayText=function() return state.afterMatchVote end })
-		createToggleRow(stR, "Auto-Start Stage Lobby", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.stageAutoStart, THEME.green, function(v) state.stageAutoStart=v end)
+		createToggleRow(stR, "Auto-Start Raid(Quest) Lobby", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.stageAutoStart, THEME.green, function(v) state.stageAutoStart=v end)
 		createToggleRow(stR, "Auto-Engage Waves & TP", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.stageAutoEngage, THEME.green, function(v) state.stageAutoEngage=v end)
 		createToggleRow(stR, "Auto-Skip Cutscenes", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.autoSkipCutscenes, THEME.green, function(v) state.autoSkipCutscenes=v end)
 	end
@@ -3108,6 +3135,7 @@ task.spawn(function()
 	while state.running do
 		local okF, errF = xpcall(function()
 			if state.skipAnimation and state.autoSummon then dismissBannerCutsceneOverlay() end
+			if state.towerAutoClaim then dismissResourcesGetPopup(statusBadge) end
 			if state.autoSummon and (os.clock() - state.lastSummonTime) >= state.summonDelay then state.lastSummonTime = os.clock() runOneSummon(statusBadge) end
 			if state.autoTraitReroll and (os.clock() - state.lastTraitTime) >= 0.18 then state.lastTraitTime = os.clock() runTraitRerollStep(statusBadge) end
 			if state.autoStatReroll and (os.clock() - state.lastStatTime) >= 0.25 then state.lastStatTime = os.clock() runStatRerollStep(statusBadge) end
