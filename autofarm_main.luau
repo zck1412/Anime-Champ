@@ -2351,6 +2351,13 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		if cdSecs and cdSecs > 0 then
 			state.raidCooldownEnd = os.clock() + cdSecs
 			state.raidCooldownUnixEnd = os.time() + cdSecs
+			if not state.raidWaitFallbackFarm then
+				saveConfig()
+				if statusLabel then
+					pcall(function() statusLabel.Text = string.format("  [Raid] Waiting %d:%02d (Stay)", math.floor(cdSecs / 60), cdSecs % 60) end)
+				end
+				return true
+			end
 			state.raidWaitWarped = false
 			if state.autoExecuteOnTeleport then queueTeleportReload() end
 			saveConfig()
@@ -2557,7 +2564,7 @@ local function stepAutoRaidAndStage(statusLabel)
 		state.lastRaidAction = os.clock()
 		local net = ReplicatedStorage:FindFirstChild("Network")
 		local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
-		if state.autoRaid and (state.raidCooldownEnd or 0) > os.clock() and not state.raidWaitWarped then
+		if state.autoRaid and state.raidWaitFallbackFarm and (state.raidCooldownEnd or 0) > os.clock() and not state.raidWaitWarped then
 			state.warpToChampionCity(statusLabel)
 		end
 		if (state.raidCooldownEnd or 0) <= os.clock() then
@@ -2603,10 +2610,10 @@ local function stepAutoRaidAndStage(statusLabel)
 				if hitWait then
 					if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, false) end
 					if net:FindFirstChild("Lobby_Leave") then pcall(function() net.Lobby_Leave:FireServer() end) end
-					state.warpToChampionCity(statusLabel)
+					if state.raidWaitFallbackFarm then state.warpToChampionCity(statusLabel) end
 					if statusLabel then
 						local rem = math.max(0, math.ceil((state.raidCooldownEnd or 0) - os.clock()))
-						pcall(function() statusLabel.Text = string.format("  [Raid] 10m CD (%d:%02d) -> Champion City", math.floor(rem / 60), rem % 60) end)
+						pcall(function() statusLabel.Text = string.format("  [Raid] 10m CD (%d:%02d)%s", math.floor(rem / 60), rem % 60, state.raidWaitFallbackFarm and " -> Champion City" or " (Stay)") end)
 					end
 					return
 				end
@@ -3586,7 +3593,7 @@ task.spawn(function()
 			if gm == "overworld" then
 				local topTask = state.getActivePriorityTask and state.getActivePriorityTask() or nil
 				local raidOnWait = state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()
-				if raidOnWait and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
+				if raidOnWait and state.raidWaitFallbackFarm and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
 				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower")
 				if raidOnWait and state.raidWaitFallbackFarm == false then allowOther = false topTask = nil end
 				if uiRefs.raidCooldownLbl then
