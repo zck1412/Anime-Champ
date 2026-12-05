@@ -2266,6 +2266,37 @@ local function handleMatchResultsVote(statusLabel, voteOverride)
 	return true
 end
 
+state.lastResourcesGetDismiss = 0
+function state.dismissResourcesGetPopup(statusLabel)
+	if (os.clock() - (state.lastResourcesGetDismiss or 0)) < 0.35 then return false end
+	local rg = PlayerGui and PlayerGui:FindFirstChild("ResourcesGet")
+	if not (rg and rg:IsA("ScreenGui") and rg.Enabled) then return false end
+	local popup = rg:FindFirstChild("ResourcesGetPopup", true)
+	local content = popup and popup:FindFirstChild("Content")
+	if not (content and content:IsA("GuiObject") and content.Visible) then return false end
+	local hitbox = content:FindFirstChild("CloseHitbox") or rg:FindFirstChild("CloseHitbox", true)
+	if not (hitbox and hitbox:IsA("GuiButton") and hitbox.Visible and hitbox.Active) then return false end
+	state.lastResourcesGetDismiss = os.clock()
+	local clicked = clickGuiButton(hitbox)
+	if not clicked and getconnections then
+		pcall(function()
+			for _, conn in ipairs(getconnections(hitbox.Activated)) do
+				conn:Fire()
+				clicked = true
+			end
+		end)
+	end
+	if not clicked then
+		pcall(function()
+			local pos = hitbox.AbsolutePosition + (hitbox.AbsoluteSize * 0.5)
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+		end)
+	end
+	if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Continued past result popup" end) end
+	return true
+end
+
 local function stepAutoRaidAndStage(statusLabel)
 	local gm = workspace:GetAttribute("GamemodeId") or "overworld"
 	if state.autoSkipCutscenes and (gm == "stage" or gm == "raid") then skipStageCutscenesStep() end
@@ -2288,31 +2319,8 @@ local function stepAutoRaidAndStage(statusLabel)
 		end
 		return
 	end
-local lastResourcesGetDismiss = 0
-local function dismissResourcesGetPopup(statusLabel)
-	if (os.clock() - lastResourcesGetDismiss) < 0.35 then return false end
-	local rg = PlayerGui and PlayerGui:FindFirstChild("ResourcesGet")
-	if not (rg and rg:IsA("ScreenGui") and rg.Enabled) then return false end
-	local inner = rg:FindFirstChild("ResourcesGet")
-	local popup = inner and inner:FindFirstChild("ResourcesGetPopup")
-	local content = popup and popup:FindFirstChild("Content")
-	if not (content and content:IsA("GuiObject") and content.Visible) then return false end
-	local hitbox = content:FindFirstChild("CloseHitbox")
-	if not (hitbox and hitbox:IsA("GuiButton") and hitbox.Visible and hitbox.Active) then return false end
-	lastResourcesGetDismiss = os.clock()
-	if not clickGuiButton(hitbox) then
-		pcall(function()
-			local pos = hitbox.AbsolutePosition + (hitbox.AbsoluteSize * 0.5)
-			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
-			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
-		end)
-	end
-	if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Continued past result popup" end) end
-	return true
-end
-
 	if gm == "tower" and state.autoTower then
-		if state.towerAutoClaim and dismissResourcesGetPopup(statusLabel) then return end
+		if state.towerAutoClaim and state.dismissResourcesGetPopup(statusLabel) then return end
 		if state.pendingTowerResult and state.towerAutoClaim and type(state.pendingTowerResult) == "table" and state.pendingTowerResult.runId then
 			local tc = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Tower_Claim")
 			if tc then
@@ -2321,7 +2329,7 @@ end
 				pcall(function() tc:InvokeServer(rid) end)
 				if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Claimed floor rewards" end) end
 				task.delay(0.6, function()
-					if state.running and state.towerAutoClaim then dismissResourcesGetPopup(statusLabel) end
+					if state.running and state.towerAutoClaim then state.dismissResourcesGetPopup(statusLabel) end
 				end)
 			end
 			return
@@ -3135,7 +3143,7 @@ task.spawn(function()
 	while state.running do
 		local okF, errF = xpcall(function()
 			if state.skipAnimation and state.autoSummon then dismissBannerCutsceneOverlay() end
-			if state.towerAutoClaim then dismissResourcesGetPopup(statusBadge) end
+			if state.towerAutoClaim then state.dismissResourcesGetPopup(statusBadge) end
 			if state.autoSummon and (os.clock() - state.lastSummonTime) >= state.summonDelay then state.lastSummonTime = os.clock() runOneSummon(statusBadge) end
 			if state.autoTraitReroll and (os.clock() - state.lastTraitTime) >= 0.18 then state.lastTraitTime = os.clock() runTraitRerollStep(statusBadge) end
 			if state.autoStatReroll and (os.clock() - state.lastStatTime) >= 0.25 then state.lastStatTime = os.clock() runStatRerollStep(statusBadge) end
