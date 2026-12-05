@@ -151,7 +151,7 @@ local CHOICES = {
 	MOVE = { {label="Tween (Smooth)",value="Tween"}, {label="Instant TP",value="Instant"} },
 	SPEED = { {label="Slow (45)",value=45}, {label="Normal (90)",value=90}, {label="Fast (140)",value=140}, {label="Turbo (220)",value=220} },
 	ABILITY_INTERVAL = { {label="250 ms",value=0.25}, {label="500 ms",value=0.5}, {label="1.0 s",value=1.0}, {label="1.5 s",value=1.5}, {label="2.0 s",value=2.0}, {label="3.0 s",value=3.0}, {label="5.0 s",value=5.0} },
-	PULL_COUNT = { {label="1x Pull",value=1}, {label="5x Pull",value=5}, {label="10x Pull",value=10} },
+	PULL_COUNT = { {label="1x Pull",value=1}, {label="5x Pull",value=5}, {label="10x Pull",value=10}, {label="15x Pull",value=15}, {label="20x Pull",value=20}, {label="25x Pull",value=25}, {label="30x Pull",value=30}, {label="40x Pull",value=40}, {label="50x Pull",value=50} },
 	PULL_DELAY = { {label="100 ms (Max)",value=0.1}, {label="200 ms",value=0.2}, {label="350 ms",value=0.35}, {label="600 ms",value=0.6} },
 	BOOSTER = { {label="None",value="none"}, {label="Luck Booster",value="luck_booster"}, {label="Super Luck Booster",value="super_luck_booster"}, {label="Ultra Luck Booster",value="ultra_luck_booster"} },
 	TRAIT_SLOT = { {label="Slot 1 Only",value=1}, {label="Slot 2 Only",value=2}, {label="Both Slots (1 & 2)",value=0} },
@@ -722,11 +722,29 @@ end
 local function runOneSummon(statusLabel)
 	local pullRemote = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("PullFromBanner")
 	if not pullRemote then return end
+	local pullCount = tonumber(state.summonCount) or 10
+	local sSnap = getDataSnapshot()
+	if BannerConfig and BannerRules and BannerRules.maxPulls and BannerConfig[state.summonBanner] then
+		local okR, RepairsMod = pcall(function() return require(ReplicatedStorage.Config.Repairs) end)
+		local okRR, RepairRulesMod = pcall(function() return require(ReplicatedStorage.Shared.RepairRules) end)
+		if okR and okRR and RepairsMod and RepairsMod.summonSizes and RepairRulesMod and RepairRulesMod.isRepaired and sSnap then
+			local bonus = 0
+			for _, v in ipairs(RepairsMod.summonSizes()) do
+				if RepairRulesMod.isRepaired(sSnap.Repaired, v.id) and v.opens and v.opens.kind == "summon_pulls" then
+					bonus = bonus + (v.opens.amount or v.opens.pulls or 0)
+				end
+			end
+			local maxAllowed = BannerRules.maxPulls(BannerConfig[state.summonBanner], bonus)
+			if type(maxAllowed) == "number" and maxAllowed > 0 and pullCount > maxAllowed then
+				pullCount = maxAllowed
+			end
+		end
+	end
 	local boosterArg = (state.summonBooster ~= "none") and state.summonBooster or nil
-	if boosterArg then local s = getDataSnapshot() if ((s and s.Items and s.Items[boosterArg]) or 0) <= 0 then boosterArg = nil end end
+	if boosterArg and ((sSnap and sSnap.Items and sSnap.Items[boosterArg]) or 0) <= 0 then boosterArg = nil end
 	local ok, res = pcall(function()
-		if boosterArg then return pullRemote:InvokeServer(state.summonBanner, state.summonCount, boosterArg) end
-		return pullRemote:InvokeServer(state.summonBanner, state.summonCount)
+		if boosterArg then return pullRemote:InvokeServer(state.summonBanner, pullCount, boosterArg) end
+		return pullRemote:InvokeServer(state.summonBanner, pullCount)
 	end)
 	if not ok or type(res) ~= "table" then if statusLabel then statusLabel.Text = "  Summon failed" end return end
 	local pulls = res.champions or res.pulls or res.results or {}
@@ -2224,7 +2242,7 @@ local function skipStageCutscenesStep()
 	end
 end
 
-local function handleMatchResultsVote(statusLabel, voteOverride)
+local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 	local visible = false
 	for _, g in ipairs(PlayerGui:GetChildren()) do
 		if g:IsA("ScreenGui") and g.Enabled and g.Name:lower():find("matchresult") then
@@ -2247,13 +2265,21 @@ local function handleMatchResultsVote(statusLabel, voteOverride)
 		end)
 		if okM and ready then visible = true end
 	end
-	if not visible then state.matchVoteCastAt = 0 return false end
+	if not visible then state.matchVoteCastAt = 0 state.matchResultSeenAt = 0 return false end
 	if ClientMatchResultsService and ClientMatchResultsService.MatchOngoing then
 		local okO, ongoing = pcall(function()
 			local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
 			return Fu and Fu.peek and Fu.peek(ClientMatchResultsService.MatchOngoing)
 		end)
-		if okO and ongoing then return false end
+		if okO and ongoing then state.matchResultSeenAt = 0 return false end
+	end
+	if (state.matchResultSeenAt or 0) == 0 then state.matchResultSeenAt = os.clock() end
+	local waitSec = tonumber(postWaitSec) or 0
+	if waitSec > 0 and (os.clock() - state.matchResultSeenAt) < waitSec then
+		if statusLabel then
+			pcall(function() statusLabel.Text = string.format("  Waiting %.1fs post-raid...", math.max(0, waitSec - (os.clock() - state.matchResultSeenAt))) end)
+		end
+		return true
 	end
 	if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
 	if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 20 then return true end
@@ -2310,7 +2336,7 @@ local function stepAutoRaidAndStage(statusLabel)
 		end
 		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
 		if handleRaidIntermission(statusLabel) then return end
-		if handleMatchResultsVote(statusLabel, raidVote) then return end
+		if handleMatchResultsVote(statusLabel, raidVote, 5) then return end
 		if state.raidAutoEngage then
 			local nw = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Defense_RequestNextWave")
 			if nw and (os.clock() - state.lastRaidAction) >= 3 then state.lastRaidAction = os.clock() pcall(function() nw:FireServer() end) end
