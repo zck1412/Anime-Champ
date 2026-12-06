@@ -345,6 +345,7 @@ local function loadConfig()
 	for _, k in ipairs(PERSIST_KEYS) do
 		if dec[k] ~= nil then state[k] = dec[k] end
 	end
+	if state.activeTab == "Traits" or state.activeTab == "Units" then state.activeTab = "Farm" end
 	if tonumber(state.raidCooldownUnixEnd) and state.raidCooldownUnixEnd > os.time() then
 		state.raidCooldownEnd = os.clock() + (state.raidCooldownUnixEnd - os.time())
 	else
@@ -2984,13 +2985,55 @@ local glassBtn = mkTrafficDot(54, THEME.green, "+")
 mkLbl(header, UDim2.fromOffset(78, 0), UDim2.fromOffset(195, 40), "Zck Hub | Anime Champions X", THEME.text, 13, false, Enum.Font.GothamBold)
 
 local statusPill = Instance.new("Frame", header)
-statusPill.Position, statusPill.Size, statusPill.BackgroundColor3, statusPill.BackgroundTransparency, statusPill.BorderSizePixel = UDim2.fromOffset(278, 8), UDim2.new(1, -290, 0, 24), THEME.control, 0.34, 0
+statusPill.Position, statusPill.Size, statusPill.BackgroundColor3, statusPill.BackgroundTransparency, statusPill.BorderSizePixel = UDim2.fromOffset(278, 8), UDim2.new(1, -366, 0, 24), THEME.control, 0.34, 0
 addCorner(statusPill, 99) addStroke(statusPill, THEME.border, 0.88)
 local statusDot = Instance.new("Frame", statusPill)
 statusDot.Position, statusDot.Size, statusDot.BackgroundColor3, statusDot.BorderSizePixel = UDim2.fromOffset(9, 8), UDim2.fromOffset(8, 8), THEME.green, 0
 addCorner(statusDot, 99)
 local statusBadge = mkLbl(statusPill, UDim2.fromOffset(20, 0), UDim2.new(1, -26, 1, 0), "  Idle", THEME.text, 11, false, Enum.Font.GothamSemibold)
 statusBadge.TextTruncate = Enum.TextTruncate.AtEnd
+
+function state.openItemsBag()
+	local cus = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientUIService"))
+	local uig = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientUIService") and ClientServices.ClientUIService:FindFirstChild("UIGlobals"))
+	local fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
+	local inv = PlayerGui and PlayerGui:FindFirstChild("Inventory")
+	if cus and cus.Navigate then
+		local curWin = (fu and fu.peek and uig and uig.CurrentWindowId) and fu.peek(uig.CurrentWindowId) or nil
+		if curWin == "Inventory" and cus.CloseWindow then
+			pcall(cus.CloseWindow, "Inventory")
+			if state.restoreIdentity then state.restoreIdentity() end
+			statusBadge.Text = "  Items Bag: Closed"
+		else
+			pcall(cus.Navigate, { window = "Inventory" })
+			task.delay(0.15, function()
+				local inv2 = PlayerGui and PlayerGui:FindFirstChild("Inventory")
+				if inv2 then
+					for _, b in ipairs(inv2:GetDescendants()) do
+						if b:IsA("GuiButton") and b.Visible then
+							local lbl = b:FindFirstChildWhichIsA("TextLabel", true)
+							local t = (b:IsA("TextButton") and b.Text ~= "" and b.Text) or (lbl and lbl.Text) or ""
+							if t:lower():find("item") then clickGuiButton(b) break end
+						end
+					end
+				end
+			end)
+			if state.restoreIdentity then state.restoreIdentity() end
+			statusBadge.Text = "  Items Bag: Opened"
+		end
+	elseif inv and inv:IsA("ScreenGui") then
+		inv.Enabled = not inv.Enabled
+		statusBadge.Text = inv.Enabled and "  Items Bag: Opened" or "  Items Bag: Closed"
+	end
+end
+
+do
+	local bagBtn = Instance.new("TextButton", header)
+	bagBtn.Position, bagBtn.Size, bagBtn.BackgroundColor3, bagBtn.BackgroundTransparency, bagBtn.BorderSizePixel = UDim2.new(1, -80, 0, 8), UDim2.fromOffset(68, 24), THEME.accent, 0.22, 0
+	bagBtn.Text, bagBtn.TextColor3, bagBtn.Font, bagBtn.TextSize, bagBtn.AutoButtonColor = "Items", THEME.text, Enum.Font.GothamBold, 11, false
+	addCorner(bagBtn, 99) addStroke(bagBtn, THEME.accentSoft, 0.45)
+	bagBtn.MouseButton1Click:Connect(function() task.spawn(state.openItemsBag) end)
+end
 
 local contentRoot = Instance.new("Frame")
 contentRoot.Position, contentRoot.Size, contentRoot.BackgroundTransparency, contentRoot.Parent = UDim2.fromOffset(0, 40), UDim2.new(1, 0, 1, -40), 1, mainFrame
@@ -3186,7 +3229,7 @@ local function createTab(name, order)
 end
 
 createTab("Farm",1) createTab("Quests",2) createTab("World",3) createTab("Rewards",4)
-createTab("Summon",5) createTab("Traits",6) createTab("Units",7) createTab("Raids",8) createTab("Config",9)
+createTab("Summon",5) createTab("Raids",6) createTab("Config",7)
 
 local function makeSubTabBtn(parent, holder, btnMap, viewMap, key, label, idx, total, activeK, cb)
 	local v = Instance.new("Frame") v.Position, v.Size, v.BackgroundTransparency, v.Visible, v.Parent = UDim2.fromOffset(0,32), UDim2.new(1,0,1,-32), 1, (key==activeK), holder viewMap[key] = v
@@ -3354,44 +3397,6 @@ do
 	createToggleRow(sR, "Auto-Dismantle Rarities", UDim2.fromOffset(8,86), UDim2.new(1,-16,0,32), state.autoDismantle, THEME.amber, function(v) state.autoDismantle=v end)
 	createDropdown({ parent=sR, title="Dismantle", pos=UDim2.fromOffset(8,126), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.dismantleRarities, getItems=getRarityChoices, getDisplayText=function() local t={} for k in pairs(state.dismantleRarities) do table.insert(t,k) end table.sort(t) return #t==0 and "None" or table.concat(t,", ") end })
 	createPrimaryButton(sR, "Pull Once Now", UDim2.fromOffset(8,164), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(runOneSummon, statusBadge) end)
-end
-
--- 6. TRAITS PAGE
-do
-	local tL, tR = createCard(pages.Traits, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(pages.Traits, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
-	uiRefs.traitStartBtn = createStateButton(tL, "Auto Trait Reroll", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoTraitReroll")
-	uiRefs.traitUnitDropdown = createDropdown({ parent=tL, title="Champion", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitUnitUid", getItems=getChampionChoices, getDisplayText=function() return getSelectedChampionLabel(state.traitUnitUid) end })
-	createDropdown({ parent=tL, title="Slot", pos=UDim2.fromOffset(8,80), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitSlot", getItems=function() return CHOICES.TRAIT_SLOT end, getDisplayText=function() return state.traitSlot==0 and "Both (1 & 2)" or ("Slot "..state.traitSlot) end })
-	createDropdown({ parent=tL, title="Targets", pos=UDim2.fromOffset(8,114), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.targetTraits, getItems=getTraitChoices, getDisplayText=function() local c=0 for _ in pairs(state.targetTraits) do c=c+1 end return c==0 and "None" or (c.." trait(s)") end })
-	createDropdown({ parent=tL, title="Min Tokens", pos=UDim2.fromOffset(8,148), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitMinTokens", getItems=function() return CHOICES.TOKEN_RESERVE end, getDisplayText=function() return "Reserve "..state.traitMinTokens end })
-	uiRefs.traitStatusLbl = mkLbl(tL, UDim2.fromOffset(10,186), UDim2.new(1,-20,0,56), "Trait Tokens: 0\nSlot 1: -\nSlot 2: -", Color3.fromRGB(147,197,253), 11, true)
-	createToggleRow(tR, "Mythic/Secret Safety Guard", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.traitSafetyGuard, THEME.green, function(v) state.traitSafetyGuard=v end)
-	createPrimaryButton(tR, "Reroll Once Now", UDim2.fromOffset(8,50), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
-end
-
--- 7. UNITS PAGE
-do
-	local uL, uR = createCard(pages.Units, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(pages.Units, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
-	uiRefs.unitDropdown = createDropdown({ parent=uL, title="Champion", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,28), multi=false, stateKey="unitSelectedUid", getItems=getChampionChoices, getDisplayText=function() return getSelectedChampionLabel(state.unitSelectedUid) end })
-	createDropdown({ parent=uL, title="Fruit", pos=UDim2.fromOffset(8,44), size=UDim2.new(1,-16,0,28), multi=false, stateKey="unitFeedFruit", getItems=getFruitChoices, getDisplayText=function() if state.unitFeedFruit=="auto" then return "Auto Best" end local d=ItemDefs and ItemDefs.get(state.unitFeedFruit) return (d and d.displayName) or state.unitFeedFruit end })
-	createPrimaryButton(uL, "Feed 1 Fruit", UDim2.fromOffset(8,80), UDim2.new(0.5,-10,0,28), THEME.accent, function() task.spawn(feedChampionAction, false, statusBadge) end)
-	createPrimaryButton(uL, "Feed to Cap", UDim2.new(0.5,2,0,80), UDim2.new(0.5,-10,0,28), THEME.green, function() task.spawn(feedChampionAction, true, statusBadge) end)
-	createPrimaryButton(uL, "Auto-Fill Ascend", UDim2.fromOffset(8,114), UDim2.new(0.5,-10,0,28), THEME.amber, function() task.spawn(autoFillAscendAction, statusBadge) end)
-	createPrimaryButton(uL, "Evolve", UDim2.new(0.5,2,0,114), UDim2.new(0.5,-10,0,28), THEME.purple, function() task.spawn(evolveChampionAction, statusBadge) end)
-	createToggleRow(uL, "Auto Equip Best (Base Stats)", UDim2.fromOffset(8,150), UDim2.new(1,-16,0,30), state.autoEquipBestBase, THEME.green, function(v) state.autoEquipBestBase=v if v then task.spawn(equipBestBaseStatsAction, statusBadge, false) end end)
-	createPrimaryButton(uL, "Equip Best Team (Base Stats)", UDim2.fromOffset(8,186), UDim2.new(1,-16,0,28), THEME.green, function() task.spawn(equipBestBaseStatsAction, statusBadge, false) end)
-
-	createDropdown({ parent=uR, title="Bulk Rarity", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.unitBulkRarities, getItems=getRarityChoices, getDisplayText=function() local t={} for k in pairs(state.unitBulkRarities) do table.insert(t,k) end table.sort(t) return #t==0 and "None" or table.concat(t,", ") end })
-	createToggleRow(uR, "Shiny Guard (Dismantle)", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.unitShinyGuard, THEME.green, function(v) state.unitShinyGuard=v end)
-	createPrimaryButton(uR, "Bulk Lock Selected", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(bulkLockByRarity, state.unitBulkRarities, true, statusBadge) end)
-	createPrimaryButton(uR, "Lock Mythic / Cosmic / Shiny", UDim2.fromOffset(8,114), UDim2.new(1,-16,0,28), THEME.control, function() task.spawn(function() statusBadge.Text=string.format("  Locked %d High/Shiny", lockHighRarityAndShiny()) end) end)
-	createPrimaryButton(uR, "Bulk Dismantle Selected", UDim2.fromOffset(8,148), UDim2.new(1,-16,0,28), THEME.red, function() task.spawn(dismantleByRarity, state.unitBulkRarities, state.unitShinyGuard, statusBadge) end)
-
-	uiRefs.statStartBtn = createStateButton(uR, "Auto Stat Reroll", UDim2.fromOffset(8,186), UDim2.new(1,-16,0,30), "autoStatReroll")
-	createDropdown({ parent=uR, title="Stat Locks", pos=UDim2.fromOffset(8,222), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.statLocks, getItems=function() return CHOICES.STAT_NAMES end, getDisplayText=function() local t={} for k,v in pairs(state.statLocks) do if v then table.insert(t,k:sub(1,3):upper()) end end table.sort(t) return #t==0 and "None" or table.concat(t,",") end })
-	createDropdown({ parent=uR, title="Target Grade", pos=UDim2.fromOffset(8,256), size=UDim2.new(1,-16,0,28), multi=false, stateKey="statTargetGrade", getItems=function() return CHOICES.STAT_GRADE end, getDisplayText=function() return state.statTargetGrade.."+" end })
-	createPrimaryButton(uR, "Reroll Stats Once", UDim2.fromOffset(8,290), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runStatRerollStep, statusBadge) end)
-	uiRefs.statRerollLbl = mkLbl(uR, UDim2.fromOffset(10,324), UDim2.new(1,-20,0,36), "Rerolls: 0 | Locks: 0\nSTR:- SPI:- VIT:-", Color3.fromRGB(147,197,253), 11, true)
 end
 
 -- 8. RAIDS, TOWER & STAGES PAGE
@@ -3766,7 +3771,6 @@ local function updateLiveLabels()
 	if state.dropLogDirty and pages.Farm.Visible and state.farmSubTab == "Drops" and uiRefs.rebuildDropLogUI then uiRefs.rebuildDropLogUI() end
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
 	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
-	uiRefs.traitUnitDropdown.refresh() uiRefs.unitDropdown.refresh()
 	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
 	if uiRefs.webhookStatusLbl then
 		local remWh = math.max(0, (state.webhookInterval or 300) - (os.time() - (tonumber(state.lastWebhookUnix) or 0)))
@@ -3790,18 +3794,9 @@ local function updateLiveLabels()
 		local cnt = 0 for _ in pairs(snap.Champions or {}) do cnt = cnt + 1 end
 		uiRefs.summonGemsLbl.Text = string.format("Gems: %d | Units: %d", it.gems or 0, cnt)
 		uiRefs.merchBalanceLbl.Text = string.format("Gold: %d\nRaid Medals: %d\nComet Shards: %d\nDefense: %d | Tower: %d", it.gold or 0, it.raid_medal or 0, it.comet_shard or 0, it.defense_crystals or 0, it.tower_coin or 0)
-		local ch = state.traitUnitUid and snap.Champions and snap.Champions[state.traitUnitUid]
-		uiRefs.traitStatusLbl.Text = string.format("Trait Tokens: %d\nSlot 1: %s\nSlot 2: %s", it.trait_tokens or 0, tostring(getChampTrait(ch, 1) or "-"), tostring(getChampTrait(ch, 2) or "-"))
-		local uCh = state.unitSelectedUid and snap.Champions and snap.Champions[state.unitSelectedUid]
-		local g1, g2, g3 = getChampStatGrades(uCh)
-		uiRefs.statRerollLbl.Text = string.format("Rerolls: %d | Locks: %d\nSTR:%s SPI:%s VIT:%s", it.stat_reroll or 0, it.stat_lock or 0, g1, g2, g3)
 	end
 	uiRefs.summonStartBtn.Text = "Fast Auto Summon: " .. (state.autoSummon and "ON" or "OFF")
 	uiRefs.summonStartBtn.BackgroundColor3 = state.autoSummon and THEME.green or THEME.red
-	uiRefs.traitStartBtn.Text = "Auto Trait Reroll: " .. (state.autoTraitReroll and "ON" or "OFF")
-	uiRefs.traitStartBtn.BackgroundColor3 = state.autoTraitReroll and THEME.green or THEME.red
-	uiRefs.statStartBtn.Text = "Auto Stat Reroll: " .. (state.autoStatReroll and "ON" or "OFF")
-	uiRefs.statStartBtn.BackgroundColor3 = state.autoStatReroll and THEME.green or THEME.red
 end
 
 local minimized, highGlass = false, false
