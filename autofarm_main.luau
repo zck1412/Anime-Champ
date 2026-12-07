@@ -261,7 +261,6 @@ local state = {
 	questCheckInterval = 12, lastQuestCheck = 0, lastClaimQuestCheck = 0, isDoingQuestAction = false,
 	autoBoss = false, bossWorld = "Current", autoRepairGate = true, autoChallengeBoss = true, autoOpenChest = true,
 	bossCooldownEnd = 0, isDoingBossRun = false,
-	autoCollectDrops = true, dropsCollected = 0, dropTotals = {}, dropLogs = {}, onDropLogUpdated = nil,
 	tpCategory = "Worlds", autoBuyMerchants = false,
 	selectedMerchants = { GoldMerchant=false, RaidMerchant=false, ShardMerchant=false, DefenseMerchant=false, TowerMerchant=false },
 	selectedMerchantItems = {}, lastMerchantCheck = 0,
@@ -308,7 +307,7 @@ local PERSIST_KEYS = {
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
-	"autoChallengeBoss","autoOpenChest","autoCollectDrops","selectedMerchants","selectedMerchantItems","autoBuyMerchants",
+	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","autoBuyMerchants",
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
@@ -1054,47 +1053,7 @@ local function evolveChampionAction(statusLabel)
 	end
 end
 
--- Drops & Network Listeners
-local function recordDrop(itemName, amount, source)
-	local key, qty = tostring(itemName or "Drop"), tonumber(amount) or 1
-	state.dropTotals[key] = (state.dropTotals[key] or 0) + qty
-	table.insert(state.dropLogs, 1, string.format("[%s] +%d %s (%s)", os.date("%H:%M:%S"), qty, key, source or "Drop"))
-	if #state.dropLogs > 80 then table.remove(state.dropLogs) end
-	if state.onDropLogUpdated then task.defer(state.onDropLogUpdated) end
-end
-
-local function isFieldDropInstance(inst)
-	if not inst or not inst.Parent or Players:GetPlayerFromCharacter(inst) or isChampionModel(inst) or inst:FindFirstChildOfClass("Humanoid") then return false end
-	if inst:GetAttribute("DropId") ~= nil or inst:GetAttribute("ItemId") ~= nil then return true end
-	local n = inst.Name:lower()
-	return (n:find("drop") or n:find("orb") or n:find("loot") or n:find("gem") or n:find("coin") or n:find("shard")) and (inst:IsA("Model") or inst:IsA("BasePart"))
-end
-
-local seenDrops = setmetatable({}, { __mode = "k" })
-local function collectFieldDrop(inst)
-	if not state.autoCollectDrops or not isFieldDropInstance(inst) or (seenDrops[inst] and (os.clock() - seenDrops[inst]) < 4) then return end
-	seenDrops[inst] = os.clock()
-	local _, _, hrp = getCharacterParts()
-	if not hrp then return end
-	local cr = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("ClaimDrop")
-	if cr and cr:IsA("RemoteEvent") then
-		pcall(function() cr:FireServer(inst:GetAttribute("DropId") or inst:GetAttribute("Id") or inst.Name) end)
-		pcall(function() cr:FireServer(inst) end)
-	end
-	local part = inst:IsA("BasePart") and inst or (inst:IsA("Model") and (inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")))
-	if part and firetouchinterest then pcall(function() firetouchinterest(hrp, part, 0) firetouchinterest(hrp, part, 1) end) end
-	for _, d in ipairs(inst:GetDescendants()) do if d:IsA("ProximityPrompt") and d.Enabled then triggerPrompt(d) end end
-	state.dropsCollected = state.dropsCollected + 1
-	recordDrop(inst.Name, 1, "Field")
-end
-
-local function scanAndCollectFieldDrops()
-	if not state.autoCollectDrops then return end
-	for _, c in ipairs({ workspace, workspace:FindFirstChild("Effects") }) do
-		if c then for _, ch in ipairs(c:GetChildren()) do if isFieldDropInstance(ch) then collectFieldDrop(ch) end end end
-	end
-end
-
+-- Network Listeners
 do
 	local net = ReplicatedStorage:FindFirstChild("Network")
 	if net then
@@ -1104,29 +1063,6 @@ do
 				local secs = type(a1)=="number" and a1 or (type(a2)=="number" and a2) or (type(a1)=="table" and (a1.remaining or a1.cooldown or a1.seconds or a1.duration))
 				if secs and secs > 0 then state.bossCooldownEnd = (secs > 1000000000) and (os.clock() + math.max(0, secs - os.time())) or (os.clock() + secs) end
 			end))
-		end
-		local aw = net:FindFirstChild("AwardDrops")
-		if aw and aw:IsA("RemoteEvent") then
-			table.insert(state.connections, aw.OnClientEvent:Connect(function(p)
-				if type(p) == "table" then
-					for k, v in pairs(p) do
-						if type(v) == "number" then recordDrop(k, v, "Award")
-						elseif type(v) == "table" then recordDrop(v.id or v.name or v.itemId or tostring(k), v.amount or v.count or 1, "Award") end
-					end
-				elseif p ~= nil then recordDrop(tostring(p), 1, "Award") end
-			end))
-		end
-		local rs = net:FindFirstChild("ResourcesGet_Show")
-		if rs and rs:IsA("RemoteEvent") then
-			table.insert(state.connections, rs.OnClientEvent:Connect(function(a1, a2)
-				if type(a1) == "table" then
-					for k, v in pairs(a1) do recordDrop(type(v)=="table" and (v.name or v.id or tostring(k)) or k, type(v)=="table" and (v.amount or v.count or 1) or v, "Resource") end
-				elseif type(a1) == "string" then recordDrop(a1, tonumber(a2) or 1, "Resource") end
-			end))
-		end
-		local xp = net:FindFirstChild("KillXP_Gained")
-		if xp and xp:IsA("RemoteEvent") then
-			table.insert(state.connections, xp.OnClientEvent:Connect(function(amt) if type(amt) == "number" and amt > 0 then recordDrop("XP", amt, "Kill") end end))
 		end
 		local tr = net:FindFirstChild("Tower_Result")
 		if tr and tr:IsA("RemoteEvent") then
@@ -1145,9 +1081,6 @@ do
 				end
 			end))
 		end
-	end
-	for _, c in ipairs({ workspace, workspace:FindFirstChild("Effects") }) do
-		if c then table.insert(state.connections, c.ChildAdded:Connect(function(ch) if state.autoCollectDrops and isFieldDropInstance(ch) then task.defer(collectFieldDrop, ch) end end)) end
 	end
 end
 
@@ -3258,9 +3191,9 @@ local uiRefs = {}
 do
 	local farmSubBar = Instance.new("Frame", pages.Farm) farmSubBar.Size, farmSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
 	local farmSubViews, farmSubBtns = {}, {}
-	local fCombV = makeSubTabBtn(farmSubBar, pages.Farm, farmSubBtns, farmSubViews, "Combat", "Mob Farm & Abilities", 1, 3, state.farmSubTab, function(k) state.farmSubTab = k end)
-	local fBossV = makeSubTabBtn(farmSubBar, pages.Farm, farmSubBtns, farmSubViews, "Boss", "Boss & Safe Chests", 2, 3, state.farmSubTab, function(k) state.farmSubTab = k end)
-	local fDropV = makeSubTabBtn(farmSubBar, pages.Farm, farmSubBtns, farmSubViews, "Drops", "Field Drops & Log", 3, 3, state.farmSubTab, function(k) state.farmSubTab = k end)
+	if state.farmSubTab ~= "Combat" and state.farmSubTab ~= "Boss" then state.farmSubTab = "Combat" end
+	local fCombV = makeSubTabBtn(farmSubBar, pages.Farm, farmSubBtns, farmSubViews, "Combat", "Mob Farm & Abilities", 1, 2, state.farmSubTab, function(k) state.farmSubTab = k end)
+	local fBossV = makeSubTabBtn(farmSubBar, pages.Farm, farmSubBtns, farmSubViews, "Boss", "Boss & Safe Chests", 2, 2, state.farmSubTab, function(k) state.farmSubTab = k end)
 
 	local farmL, farmR = createCard(fCombV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(fCombV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	createStateButton(farmL, "Auto Farm", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoFarm", function(on) if not on then cancelActiveTween() state.currentTarget=nil state.clickedTarget=nil retreatUnits() statusBadge.Text="  Idle" end end)
@@ -3301,30 +3234,6 @@ do
 	createToggleRow(bR, "Auto Open Chests (Anti-Robux)", UDim2.fromOffset(8,118), UDim2.new(1,-16,0,30), state.autoOpenChests, THEME.green, function(v) state.autoOpenChests=v end)
 	createToggleRow(bR, "Optional Key Chests (Safe)", UDim2.fromOffset(8,154), UDim2.new(1,-16,0,30), state.openKeyChests, THEME.amber, function(v) state.openKeyChests=v end)
 	createPrimaryButton(bR, "Open Eligible Chests Now", UDim2.fromOffset(8,192), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(function() local n=openEligibleChests(resolveWorldName(state.farmWorld), state.openKeyChests, statusBadge) if n==0 then statusBadge.Text="  Chests: None ready (Robux guarded)" end end) end)
-
-	local dropsCard = createCard(fDropV, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0))
-	createToggleRow(dropsCard, "Auto Collect Field Drops", UDim2.fromOffset(8,8), UDim2.new(0.54,-8,0,30), state.autoCollectDrops, THEME.green, function(v) state.autoCollectDrops=v end)
-	createPrimaryButton(dropsCard, "Collect Now", UDim2.new(0.54,4,0,8), UDim2.new(0.23,-4,0,30), THEME.accent, scanAndCollectFieldDrops)
-	local dropSummaryLabel = mkLbl(dropsCard, UDim2.fromOffset(8,44), UDim2.new(1,-16,0,24), "  Session Totals: None yet", Color3.fromRGB(147,197,253), 11, false, Enum.Font.GothamSemibold)
-	dropSummaryLabel.BackgroundTransparency, dropSummaryLabel.BackgroundColor3, dropSummaryLabel.TextTruncate = 0.36, THEME.control, Enum.TextTruncate.AtEnd addCorner(dropSummaryLabel, 7) addStroke(dropSummaryLabel, THEME.border, 0.90)
-	local dropScroll = Instance.new("ScrollingFrame", dropsCard)
-	dropScroll.Position, dropScroll.Size, dropScroll.BackgroundColor3, dropScroll.BackgroundTransparency, dropScroll.BorderSizePixel, dropScroll.ScrollBarThickness, dropScroll.CanvasSize = UDim2.fromOffset(8,74), UDim2.new(1,-16,1,-82), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(dropScroll, 8) addStroke(dropScroll, THEME.border, 0.90)
-	local dropLayout = Instance.new("UIListLayout", dropScroll) dropLayout.Padding, dropLayout.SortOrder = UDim.new(0,2), Enum.SortOrder.LayoutOrder
-	local dPad = Instance.new("UIPadding", dropScroll) dPad.PaddingTop, dPad.PaddingLeft, dPad.PaddingRight = UDim.new(0,4), UDim.new(0,8), UDim.new(0,8)
-	uiRefs.rebuildDropLogUI = function()
-		if not (mainFrame.Visible and contentRoot.Visible and pages.Farm.Visible and state.farmSubTab == "Drops") then
-			state.dropLogDirty = true
-			return
-		end
-		state.dropLogDirty = false
-		local parts = {} for k, v in pairs(state.dropTotals) do table.insert(parts, string.format("%s: +%d", k, v)) end table.sort(parts)
-		dropSummaryLabel.Text = #parts > 0 and ("  " .. table.concat(parts, " | ")) or "  Session Totals: None yet"
-		for _, c in ipairs(dropScroll:GetChildren()) do if c:IsA("TextLabel") then c:Destroy() end end
-		for i, ln in ipairs(state.dropLogs) do local l = mkLbl(dropScroll, UDim2.new(), UDim2.new(1,-6,0,16), ln, THEME.text, 11, false, Enum.Font.Code) l.LayoutOrder=i l.TextTruncate=Enum.TextTruncate.AtEnd end
-		dropScroll.CanvasSize = UDim2.fromOffset(0, dropLayout.AbsoluteContentSize.Y + 8)
-	end
-	state.onDropLogUpdated = uiRefs.rebuildDropLogUI
-	createPrimaryButton(dropsCard, "Clear Log", UDim2.new(0.77,4,0,8), UDim2.new(0.23,-12,0,30), THEME.control, function() table.clear(state.dropTotals) table.clear(state.dropLogs) state.dropsCollected=0 uiRefs.rebuildDropLogUI() end)
 end
 
 -- 2. QUESTS PAGE
@@ -3768,7 +3677,6 @@ end
 local function updateLiveLabels()
 	if state.updateAfkStats then state.updateAfkStats() end
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
-	if state.dropLogDirty and pages.Farm.Visible and state.farmSubTab == "Drops" and uiRefs.rebuildDropLogUI then uiRefs.rebuildDropLogUI() end
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
 	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
 	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
@@ -3854,7 +3762,6 @@ do
 	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then dragging=false end end))
 end
 
-uiRefs.rebuildDropLogUI()
 uiRefs.rebuildBoonListUI()
 updateLiveLabels()
 
@@ -3880,7 +3787,7 @@ task.spawn(function()
 end)
 
 -- Main Gameplay Loop
-local lastUiRefresh, lastDropScan = 0, 0
+local lastUiRefresh = 0
 function state.mainStep()
 	if not state.running then return end
 	if state.restoreIdentity then state.restoreIdentity() end
@@ -3889,7 +3796,6 @@ function state.mainStep()
 		state.lastWebhookUnix = os.time()
 		task.spawn(function() state.sendDiscordWebhook(false) end)
 	end
-	if state.autoCollectDrops and (os.clock() - lastDropScan) >= 0.75 then lastDropScan = os.clock() scanAndCollectFieldDrops() end
 	if state.autoClaimFinishedQuests and (os.clock() - state.lastClaimQuestCheck) >= 2.0 then
 		state.lastClaimQuestCheck = os.clock()
 		autoClaimFinishedQuestsAction()
@@ -3965,7 +3871,6 @@ function state.mainStep()
 								if state.hopForMiniBoss and (os.clock() - state.scriptLoadedAt) >= 6 then
 									if not state.sawMiniBossAt or (os.clock() - state.sawMiniBossAt) >= 6.5 then
 										openEligibleChests(wn, state.openKeyChests, statusBadge)
-										scanAndCollectFieldDrops()
 										if hopToNextPublicServer(statusBadge) then skipCombat = true end
 									end
 								end
