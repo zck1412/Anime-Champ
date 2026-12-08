@@ -278,7 +278,7 @@ local state = {
 	unitSelectedUid = nil, unitFeedFruit = "auto", unitBulkRarities = { Common=true, Rare=true }, unitShinyGuard = true,
 	autoStatReroll = false, statLocks = {}, statTargetGrade = "S", lastStatTime = 0,
 	autoEquipBestBase = false, lastEquipCheck = 0,
-	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true,
+	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true, raidSafeWeepingBud = false, lastBudRetreatAt = 0,
 	raidPriority = {}, raidSelectedMaps = {}, raidNoOfferedMatch = false,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
 	lastRaidAction = 0, lastIntermissionVoted = "", raidCooldownEnd = 0, raidCooldownUnixEnd = 0, raidWaitFallbackFarm = true, raidWaitWarped = false,
@@ -319,7 +319,7 @@ local PERSIST_KEYS = {
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
-	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
+	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","savedServerIsPrivate","preRunPlaceId","preRunJobId","preRunIsPrivate","pendingPostRunReturn",
@@ -2868,26 +2868,42 @@ local function hopToNextPublicServer(statusLabel)
 	return true
 end
 
-local function findNearestInstanceEnemy(originPos)
+local function findNearestInstanceEnemy(originPos, deferWeepingBud)
 	local hostiles = scanEcsUnits()
-	local bestM, bestD = nil, math.huge
+	local bestM, bestD, budM, budD = nil, math.huge, nil, math.huge
 	for mdl in pairs(hostiles) do
 		if mdl.Parent and isEnemyAlive(mdl) then
 			local h = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart
-			if h then local d = (h.Position - originPos).Magnitude if d < bestD then bestD = d bestM = mdl end end
+			if h then
+				local d = (h.Position - originPos).Magnitude
+				if deferWeepingBud and mdl.Name:lower():find("weeping_bud") then
+					if d < budD then budD = d budM = mdl end
+				else
+					if d < bestD then bestD = d bestM = mdl end
+				end
+			end
 		end
 	end
 	if bestM then return bestM, bestD end
+	if deferWeepingBud and budM then return budM, budD end
 	for _, list in ipairs({ workspace:GetChildren(), workspace:FindFirstChild("Maps") and workspace.Maps:GetDescendants() or {} }) do
 		for _, inst in ipairs(list) do
 			local okE, alive = pcall(function() return inst:IsA("Model") and isEnemyAlive(inst) end)
 			if okE and alive then
 				local h = inst:FindFirstChild("HumanoidRootPart") or inst.PrimaryPart
-				if h then local d = (h.Position - originPos).Magnitude if d < bestD then bestD = d bestM = inst end end
+				if h then
+					local d = (h.Position - originPos).Magnitude
+					if deferWeepingBud and inst.Name:lower():find("weeping_bud") then
+						if d < budD then budD = d budM = inst end
+					else
+						if d < bestD then bestD = d bestM = inst end
+					end
+				end
 			end
 		end
 	end
-	return bestM, bestD
+	if bestM then return bestM, bestD end
+	return budM, budD
 end
 
 local function engageWaveEnemy(target, statusLabel, prefix)
@@ -3315,7 +3331,33 @@ local function stepAutoRaidAndStage(statusLabel)
 			local nw = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("Defense_RequestNextWave")
 			if nw and (os.clock() - state.lastRaidAction) >= 3 then state.lastRaidAction = os.clock() pcall(function() nw:FireServer() end) end
 		local _, _, hrp = getCharacterParts()
-			if hrp then local t = findNearestInstanceEnemy(hrp.Position) if t then engageWaveEnemy(t, statusLabel, "[Raid]") end end
+			if hrp then
+				local t = findNearestInstanceEnemy(hrp.Position, state.raidSafeWeepingBud == true)
+				if t then
+					if state.raidSafeWeepingBud and t.Name:lower():find("weeping_bud") then
+						local tH = t:FindFirstChild("HumanoidRootPart") or t.PrimaryPart
+						if tH then
+							local dist = (hrp.Position - tH.Position).Magnitude
+							if dist > 45 then
+								local awayDir = (hrp.Position - tH.Position).Unit
+								local safePos = tH.Position + awayDir * 30
+								moveToCFrame(hrp, CFrame.lookAt(safePos, tH.Position), false)
+							else
+								cancelActiveTween()
+							end
+							engageEnemyModel(t, tH)
+							if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then state.lastAbilityTime = os.clock() useChampionAbilities() end
+							if (os.clock() - (state.lastBudRetreatAt or 0)) >= 0.35 then
+								state.lastBudRetreatAt = os.clock()
+								retreatUnits()
+							end
+							if statusLabel then pcall(function() statusLabel.Text = string.format("  [Raid] Kiting Weeping Bud (%.1f)", dist) end) end
+						end
+					else
+						engageWaveEnemy(t, statusLabel, "[Raid]")
+					end
+				end
+			end
 		end
 		return
 	end
@@ -4041,7 +4083,7 @@ do
 	local stV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Stage", "Raid(Quest)", 4, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 	local svV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Server", "Server", 5, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 
-	local rL, rR = createCard(rV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(rV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+	local rL, rR = createCard(rV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(rV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	createStateButton(rL, "Auto Raid", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoRaid")
 	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,44), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() if state.raidBaseId=="offered" then return "Offered (Map Priority)" end local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(state.raidBaseId) if b and b.displayName then return b.displayName end for _,fb in ipairs(CHOICES.FALLBACK_RAIDS) do if fb.value==state.raidBaseId then return fb.label end end return state.raidBaseId end })
 	createDropdown({ parent=rL, title="Tier", pos=UDim2.fromOffset(8,76), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidTier", getItems=getRaidTierChoices, getDisplayText=function() return state.raidTier==0 and "Intro (0)" or ("Tier "..state.raidTier) end })
@@ -4079,6 +4121,7 @@ do
 	createToggleRow(rR, "Auto-Ready Next Stage", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.autoReadyNextStage, THEME.green, function(v) state.autoReadyNextStage=v end)
 	createToggleRow(rR, "Auto Open Raid Chests", UDim2.fromOffset(8,152), UDim2.new(1,-16,0,30), state.autoOpenChests, THEME.green, function(v) state.autoOpenChests=v state.autoOpenChest=v end)
 	createToggleRow(rR, "Open Big / Key Chests", UDim2.fromOffset(8,188), UDim2.new(1,-16,0,30), state.openKeyChests, THEME.amber, function(v) state.openKeyChests=v end)
+	createToggleRow(rR, "Safe Weeping Bud (Kite)", UDim2.fromOffset(8,224), UDim2.new(1,-16,0,30), state.raidSafeWeepingBud, THEME.amber, function(v) state.raidSafeWeepingBud=v end)
 
 	local boonsCard = createCard(bV, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0))
 	mkLbl(boonsCard, UDim2.fromOffset(10,6), UDim2.new(0.65,0,0,22), "Drag rows (or ^/v) to rank Boon Priority (#1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
