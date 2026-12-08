@@ -2684,6 +2684,15 @@ end
 table.insert(state.connections, TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
 	if player ~= LocalPlayer or not state.customReturnPending then return end
 	state.customReturnPending = false
+	if state.returnServerMode == "emptiest" and state.lastTriedEmptiestId then
+		state.visitedHopServers[state.lastTriedEmptiestId] = true
+		state.lastTriedEmptiestId = nil
+		state.lastReturnAttempt = os.clock() - 9
+		if state.statusBadge then
+			pcall(function() state.statusBadge.Text = "  [Server] Emptiest server full/closed -> Trying next..." end)
+		end
+		return
+	end
 	state.customReturnFailed = true
 	state.customReturnFailedAt = os.clock()
 	state.pendingPostRunReturn = false
@@ -2698,19 +2707,34 @@ end))
 local function fetchPublicServers(placeId)
 	local pid = tonumber(placeId) or game.PlaceId
 	if not pid or pid <= 0 then return {} end
-	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", pid)
-	local body = nil
-	local okH, resH = pcall(function() return game:HttpGet(url) end)
-	if okH and type(resH) == "string" and #resH > 10 then
-		body = resH
-	elseif type(request) == "function" or type(http_request) == "function" then
-		local reqFn = request or http_request
-		local okR, r = pcall(reqFn, { Url = url, Method = "GET" })
-		if okR and type(r) == "table" and type(r.Body) == "string" then body = r.Body end
+	state._srvCache = state._srvCache or {}
+	local cached = state._srvCache[pid]
+	if cached and (os.clock() - cached.at) < 15 and #cached.list > 0 then
+		return cached.list
 	end
-	if not body then return {} end
+	if state._srvRateLimitUntil and os.clock() < state._srvRateLimitUntil then
+		return cached and cached.list or {}
+	end
+	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", pid)
+	local body, statusCode = nil, nil
+	local reqFn = request or http_request
+	if type(reqFn) == "function" then
+		local okR, r = pcall(reqFn, { Url = url, Method = "GET" })
+		if okR and type(r) == "table" then
+			statusCode = tonumber(r.StatusCode or r.Status)
+			if type(r.Body) == "string" and (not statusCode or statusCode < 400) then body = r.Body end
+		end
+	end
+	if not body and statusCode ~= 429 then
+		local okH, resH = pcall(function() return game:HttpGet(url) end)
+		if okH and type(resH) == "string" and #resH > 10 then body = resH end
+	end
+	if statusCode == 429 or not body then
+		state._srvRateLimitUntil = os.clock() + 12
+		return cached and cached.list or {}
+	end
 	local okJ, data = pcall(HttpService.JSONDecode, HttpService, body)
-	if not (okJ and type(data) == "table" and type(data.data) == "table") then return {} end
+	if not (okJ and type(data) == "table" and type(data.data) == "table") then return cached and cached.list or {} end
 	local list = {}
 	for _, srv in ipairs(data.data) do
 		if type(srv) == "table" and srv.id and (srv.playing or 0) < (srv.maxPlayers or 999) then
@@ -2718,28 +2742,37 @@ local function fetchPublicServers(placeId)
 		end
 	end
 	table.sort(list, function(a, b) return (a.playing or 999) < (b.playing or 999) end)
+	state._srvCache[pid] = { at = os.clock(), list = list }
 	return list
 end
 
 local function teleportToEmptiestServer(placeId, statusLabel, onlyIfSmaller)
 	local pid = tonumber(placeId) or 0
 	if pid <= 0 then return false end
+	state.lastReturnAttempt = os.clock()
 	local servers = fetchPublicServers(pid)
 	local best = nil
 	for _, srv in ipairs(servers) do
-		if srv.id ~= game.JobId then
+		if srv.id ~= game.JobId and not state.visitedHopServers[srv.id] then
 			best = srv
 			break
+		end
+	end
+	if not best then
+		for _, srv in ipairs(servers) do
+			if srv.id ~= game.JobId then best = srv break end
 		end
 	end
 	if not best then return false end
 	if onlyIfSmaller and pid == game.PlaceId then
 		local curPop = #Players:GetPlayers()
 		if curPop <= 2 or (best.playing or 999) >= curPop then
+			state.pendingPostRunReturn = false
+			saveConfig()
 			return false
 		end
 	end
-	state.lastReturnAttempt = os.clock()
+	state.lastTriedEmptiestId = best.id
 	state.customReturnPending = true
 	state.customReturnAttemptAt = os.clock()
 	state.customReturnFailed = false
