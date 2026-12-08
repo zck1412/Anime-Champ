@@ -163,7 +163,7 @@ local CHOICES = {
 	STAT_NAMES = { {label="Strength",value="strength"}, {label="Spirit",value="spirit"}, {label="Vitality",value="vitality"} },
 	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
 	AFTER_MATCH_VOTE = { {label="Retry",value="retry"}, {label="Next",value="next"}, {label="Return to Lobby",value="lobby"} },
-	RETURN_SERVER_MODE = { {label="Lobby (Normal)",value="lobby"}, {label="Previous Server Before Run",value="previous"}, {label="Saved Private Server",value="saved"} },
+	RETURN_SERVER_MODE = { {label="Lobby (Normal)",value="lobby"}, {label="Emptiest Public Server",value="emptiest"}, {label="Previous Server Before Run",value="previous"}, {label="Saved Private Server",value="saved"} },
 	UI_SCALE = { {label="Auto (Fit Screen)",value=0}, {label="50%",value=0.5}, {label="65%",value=0.65}, {label="75%",value=0.75}, {label="85%",value=0.85}, {label="100% (Default)",value=1.0}, {label="115%",value=1.15}, {label="125%",value=1.25} },
 	SLOT_KEYCODES = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine, Enum.KeyCode.Zero },
 	FALLBACK_RAIDS = {
@@ -251,6 +251,9 @@ local state = {
 	running = true, activeTab = "Farm", farmSubTab = "Combat", raidsSubTab = "Raid",
 	autoFarm = false, autoClick = true, autoAbilities = false,
 	abilitySlots = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=false,[8]=false,[9]=false,[10]=false },
+	smartCastEnabled = false,
+	shieldBreakSlots = { [1]=true,[2]=false,[3]=false,[4]=false,[5]=false,[6]=false,[7]=false,[8]=false,[9]=false,[10]=false },
+	shieldBrokenSlots = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=false,[8]=false,[9]=false,[10]=false },
 	questPriority = false, prioritizeOverworldBoss = true, hopForMiniBoss = false, lastServerHop = 0, scriptLoadedAt = os.clock(), visitedHopServers = {}, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
 	farmWorld = "Current", maxRange = 0, tweenSpeed = 90, offsetZ = 6, offsetY = 0, engageRange = 18,
 	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {},
@@ -275,6 +278,7 @@ local state = {
 	autoStatReroll = false, statLocks = {}, statTargetGrade = "S", lastStatTime = 0,
 	autoEquipBestBase = false, lastEquipCheck = 0,
 	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true,
+	raidPriority = {}, raidSelectedMaps = {}, raidNoOfferedMatch = false,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
 	lastRaidAction = 0, lastIntermissionVoted = "", raidCooldownEnd = 0, raidCooldownUnixEnd = 0, raidWaitFallbackFarm = true, raidWaitWarped = false,
 	taskPriority = { "autoRaid", "autoStage", "autoTower", "autoBoss", "fullAutoQuest", "autoFarm" },
@@ -290,8 +294,10 @@ local state = {
 	pendingTowerResult = nil, lastTowerAction = 0,
 	autoStage = false, stageMissionId = "alien_rescue", stageAutoStart = true, stageAutoEngage = true,
 	autoSkipCutscenes = true, afterMatchVote = "retry", lastCutsceneSkip = 0,
-	returnServerMode = "lobby", savedServerPlaceId = 0, savedServerJobId = "", preRunPlaceId = 0, preRunJobId = "",
+	returnServerMode = "lobby", savedServerPlaceId = 0, savedServerJobId = "", savedServerIsPrivate = false,
+	preRunPlaceId = 0, preRunJobId = "", preRunIsPrivate = false,
 	pendingPostRunReturn = false, autoReturnPostRun = true, lastReturnAttempt = 0,
+	customReturnPending = false, customReturnAttemptAt = 0, customReturnFailed = false, customReturnFailedAt = 0,
 	autoExecuteOnTeleport = false, queuedTeleportHook = false, antiAfk = true, connections = {},
 	configSubTab = "General", uiScale = 0, afkBlackScreen = false, afkSessionSeconds = 0,
 	afkEarnedGems = 0, afkEarnedGold = 0, afkEarnedMedals = 0,
@@ -303,7 +309,7 @@ local state = {
 -- Persistence & Auto-Execute on Teleport
 local CFG_FOLDER, CFG_PATH = "ACXStudio", "ACXStudio/config.json"
 local PERSIST_KEYS = {
-	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
+	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
@@ -311,10 +317,10 @@ local PERSIST_KEYS = {
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
-	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
+	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
-	"returnServerMode","savedServerPlaceId","savedServerJobId","preRunPlaceId","preRunJobId","pendingPostRunReturn",
+	"returnServerMode","savedServerPlaceId","savedServerJobId","savedServerIsPrivate","preRunPlaceId","preRunJobId","preRunIsPrivate","pendingPostRunReturn",
 	"autoReturnPostRun","autoExecuteOnTeleport","afkBlackScreen","afkSessionSeconds","afkEarnedGems","afkEarnedGold","afkEarnedMedals","afkLastGems","afkLastGold","afkLastMedals","webhookEnabled","webhookUrl","lastWebhookUnix",
 }
 
@@ -361,15 +367,83 @@ local function loadConfig()
 			if not seenT[id] then table.insert(state.taskPriority, id) end
 		end
 	end
-	if type(state.abilitySlots) == "table" then
-		local fixed = {}
-		for k, v in pairs(state.abilitySlots) do local n = tonumber(k) if n then fixed[n] = (v == true) end end
-		for i = 1, 10 do if fixed[i] == nil then fixed[i] = (i <= 6) end end
-		state.abilitySlots = fixed
+	for _, slotKey in ipairs({ "abilitySlots", "shieldBreakSlots", "shieldBrokenSlots" }) do
+		if type(state[slotKey]) == "table" then
+			local fixed = {}
+			for k, v in pairs(state[slotKey]) do local n = tonumber(k) if n then fixed[n] = (v == true) end end
+			local defLimit = (slotKey == "shieldBreakSlots") and 1 or 6
+			for i = 1, 10 do if fixed[i] == nil then fixed[i] = (i <= defLimit) end end
+			state[slotKey] = fixed
+		end
 	end
 	if type(state.boonPriority) ~= "table" or #state.boonPriority == 0 then state.boonPriority = getDefaultBoonPriority() end
+	if state.syncRaidMapSettings then state.syncRaidMapSettings() end
 	return true
 end
+
+function state.getDefaultRaidPriority()
+	local order = {}
+	if RaidRunConfig and RaidRunConfig.getBaseIds then
+		local ok, ids = pcall(RaidRunConfig.getBaseIds)
+		if ok and type(ids) == "table" then
+			for _, id in ipairs(ids) do table.insert(order, id) end
+		end
+	end
+	if #order == 0 then order = { "marines", "ant_hive", "fire_clan", "curse_city" } end
+	return order
+end
+
+function state.syncRaidMapSettings()
+	local defOrder, seen = state.getDefaultRaidPriority(), {}
+	if type(state.raidPriority) ~= "table" then state.raidPriority = {} end
+	if type(state.raidSelectedMaps) ~= "table" then state.raidSelectedMaps = {} end
+	local clean = {}
+	local validSet = {}
+	for _, id in ipairs(defOrder) do validSet[id] = true end
+	for _, id in ipairs(state.raidPriority) do
+		if validSet[id] and not seen[id] then
+			seen[id] = true
+			table.insert(clean, id)
+		end
+	end
+	for _, id in ipairs(defOrder) do
+		if not seen[id] then
+			seen[id] = true
+			table.insert(clean, id)
+		end
+		if state.raidSelectedMaps[id] == nil then state.raidSelectedMaps[id] = true end
+	end
+	state.raidPriority = clean
+end
+
+function state.getOfferedRaidCandidates()
+	local candidates = {}
+	if state.raidBaseId == "offered" then
+		local offeredSet, hasOffered = {}, false
+		if RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
+			local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
+			if okP and type(pL) == "table" then
+				for _, pr in ipairs(pL) do
+					if pr.baseId then offeredSet[pr.baseId] = true hasOffered = true end
+				end
+			end
+		end
+		state.syncRaidMapSettings()
+		for _, bId in ipairs(state.raidPriority) do
+			if state.raidSelectedMaps[bId] ~= false and (not hasOffered or offeredSet[bId]) then
+				table.insert(candidates, bId)
+			end
+		end
+		return candidates, true
+	elseif state.raidBaseId and state.raidBaseId ~= "" then
+		table.insert(candidates, state.raidBaseId)
+		return candidates, false
+	end
+	table.insert(candidates, "marines")
+	return candidates, false
+end
+
+state.syncRaidMapSettings()
 loadConfig()
 
 function state.restoreIdentity()
@@ -609,8 +683,20 @@ local function getTraitChoices()
 end
 
 local function getAbilitySlotChoices()
-	local out = {}
-	for i = 1, 10 do table.insert(out, { label = "Slot " .. i, value = i }) end
+	local out, snap = {}, getDataSnapshot()
+	local eq = snap and snap.EquippedChampions or {}
+	local champs = snap and snap.Champions or {}
+	for i = 1, 10 do
+		local uid = eq[i]
+		local ch = uid and champs[uid]
+		local label = "Slot " .. i
+		if ch and ch.id then
+			local okD, def = pcall(CharacterDefs and CharacterDefs.get or function() return nil end, ch.id)
+			local dName = (okD and type(def) == "table" and def.displayName) or tostring(ch.id)
+			label = string.format("Slot %d: %s", i, dName)
+		end
+		table.insert(out, { label = label, value = i })
+	end
 	return out
 end
 
@@ -1539,6 +1625,23 @@ local function scanEnemyChoices()
 	return list
 end
 
+local function getLiveBossCampWorld()
+	local maps = workspace:FindFirstChild("Maps")
+	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+		local campId = m:GetAttribute("CampId")
+		local isBossCamp = (campId == "spirit_user") or (m:GetAttribute("BossRespawnAt") ~= nil)
+		if isBossCamp and m:GetAttribute("CampStanding") == true then
+			if maps then
+				for _, wFolder in ipairs(maps:GetChildren()) do
+					if m:IsDescendantOf(wFolder) then return wFolder.Name end
+				end
+			end
+			return "city"
+		end
+	end
+	return nil
+end
+
 local function findLiveOverworldCampBoss(wn, candidates)
 	local list = candidates or collectEnemyModels()
 	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
@@ -1581,7 +1684,7 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 	local candidates = collectEnemyModels()
 
 	if state.prioritizeOverworldBoss and not overrideKeywords then
-		local bossM, bPos = findLiveOverworldCampBoss(wn, candidates)
+		local bossM, bPos = findLiveOverworldCampBoss(state.huntingMiniBossWorld or wn, candidates)
 		if bossM and bPos then
 			return bossM, (bPos - originPos).Magnitude, false, nil
 		end
@@ -1677,9 +1780,46 @@ local function engageEnemyModel(model, targetHRP)
 	if (not engagedByEcs) and state.autoClick and targetHRP then leftClickEnemy(targetHRP) end
 end
 
+function state.getTargetShieldState()
+	if not ECS.world or not ECS.Components then return "none" end
+	local hostiles = scanEcsUnits()
+	local mdl = state.currentTarget
+	local ent = mdl and hostiles[mdl]
+	if not ent then
+		local _, _, hrp = getCharacterParts()
+		local bestDist = 65
+		if hrp then
+			for m, e in pairs(hostiles) do
+				local mHrp = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart)
+				if mHrp then
+					local d = (mHrp.Position - hrp.Position).Magnitude
+					if d < bestDist then bestDist = d ent = e end
+				end
+			end
+		end
+	end
+	if not ent then return "none" end
+	if ECS.Components.GuardBroken and ECS.world:has(ent, ECS.Components.GuardBroken) then return "broken" end
+	if (ECS.Components.Guarded and ECS.world:has(ent, ECS.Components.Guarded)) or (ECS.Components.Shielded and ECS.world:has(ent, ECS.Components.Shielded)) then
+		return "shielded"
+	end
+	if ECS.Components.CurrentGuard then
+		local cg = ECS.world:get(ent, ECS.Components.CurrentGuard)
+		local mg = ECS.Components.MaxGuard and ECS.world:get(ent, ECS.Components.MaxGuard) or 0
+		if type(cg) == "number" and cg > 0 then return "shielded" end
+		if type(mg) == "number" and mg > 0 then return "broken" end
+	end
+	return "none"
+end
+
 local function useChampionAbilities()
+	local slotTable = state.abilitySlots
+	if state.smartCastEnabled then
+		local shState = state.getTargetShieldState()
+		slotTable = (shState == "shielded") and state.shieldBreakSlots or state.shieldBrokenSlots
+	end
 	for slot = 1, 10 do
-		if state.abilitySlots[slot] then
+		if slotTable[slot] then
 			local ok = ClientChampionAbilityService and ClientChampionAbilityService.ActivateBySlotIndex and pcall(ClientChampionAbilityService.ActivateBySlotIndex, slot)
 			if not ok then
 				local kc = CHOICES.SLOT_KEYCODES[slot]
@@ -2136,30 +2276,28 @@ end
 
 recordPreRunServer = function()
 	state.preRunPlaceId, state.preRunJobId = game.PlaceId, game.JobId
+	state.preRunIsPrivate = (game.PrivateServerId ~= "" or game.PrivateServerOwnerId ~= 0)
 	saveConfig()
 end
 
-local function returnToCustomServer(statusLabel)
-	if state.returnServerMode == "lobby" or (os.clock() - state.lastReturnAttempt) < 12 then return false end
-	local tpId, tjId = 0, ""
-	if state.returnServerMode == "previous" then tpId, tjId = state.preRunPlaceId, state.preRunJobId
-	elseif state.returnServerMode == "saved" then tpId, tjId = state.savedServerPlaceId, state.savedServerJobId end
-	if tpId <= 0 or tjId == "" or (tpId == game.PlaceId and tjId == game.JobId) then return false end
-	state.lastReturnAttempt = os.clock()
+table.insert(state.connections, TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
+	if player ~= LocalPlayer or not state.customReturnPending then return end
+	state.customReturnPending = false
+	state.customReturnFailed = true
+	state.customReturnFailedAt = os.clock()
 	state.pendingPostRunReturn = false
-	if state.autoExecuteOnTeleport then queueTeleportReload() end
 	saveConfig()
-	if statusLabel then statusLabel.Text = "  Returning to custom server..." end
-	pcall(function() TeleportService:TeleportToPlaceInstance(tpId, tjId, LocalPlayer) end)
-	return true
-end
+	if state.statusBadge then
+		pcall(function()
+			state.statusBadge.Text = "  [Server] Saved server closed/unreachable -> Lobby fallback"
+		end)
+	end
+end))
 
-local function hopToNextPublicServer(statusLabel)
-	if (os.clock() - state.lastServerHop) < 12 then return false end
-	state.lastServerHop = os.clock()
-	state.visitedHopServers[game.JobId] = true
-	if statusLabel then pcall(function() statusLabel.Text = "  Server Hop: Finding server..." end) end
-	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", game.PlaceId)
+local function fetchPublicServers(placeId)
+	local pid = tonumber(placeId) or game.PlaceId
+	if not pid or pid <= 0 then return {} end
+	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", pid)
 	local body = nil
 	local okH, resH = pcall(function() return game:HttpGet(url) end)
 	if okH and type(resH) == "string" and #resH > 10 then
@@ -2169,26 +2307,120 @@ local function hopToNextPublicServer(statusLabel)
 		local okR, r = pcall(reqFn, { Url = url, Method = "GET" })
 		if okR and type(r) == "table" and type(r.Body) == "string" then body = r.Body end
 	end
-	local chosenId = nil
-	if body then
-		local okJ, data = pcall(HttpService.JSONDecode, HttpService, body)
-		if okJ and type(data) == "table" and type(data.data) == "table" then
-			local pool = {}
-			for _, srv in ipairs(data.data) do
-				if type(srv) == "table" and srv.id and srv.id ~= game.JobId and (srv.playing or 0) < (srv.maxPlayers or 999) and not state.visitedHopServers[srv.id] then
-					table.insert(pool, srv.id)
-				end
-			end
-			if #pool == 0 then
-				state.visitedHopServers = { [game.JobId] = true }
-				for _, srv in ipairs(data.data) do
-					if type(srv) == "table" and srv.id and srv.id ~= game.JobId and (srv.playing or 0) < (srv.maxPlayers or 999) then
-						table.insert(pool, srv.id)
-					end
-				end
-			end
-			if #pool > 0 then chosenId = pool[math.random(1, math.min(#pool, 10))] end
+	if not body then return {} end
+	local okJ, data = pcall(HttpService.JSONDecode, HttpService, body)
+	if not (okJ and type(data) == "table" and type(data.data) == "table") then return {} end
+	local list = {}
+	for _, srv in ipairs(data.data) do
+		if type(srv) == "table" and srv.id and (srv.playing or 0) < (srv.maxPlayers or 999) then
+			table.insert(list, srv)
 		end
+	end
+	table.sort(list, function(a, b) return (a.playing or 999) < (b.playing or 999) end)
+	return list
+end
+
+local function teleportToEmptiestServer(placeId, statusLabel, onlyIfSmaller)
+	local pid = tonumber(placeId) or 0
+	if pid <= 0 then return false end
+	local servers = fetchPublicServers(pid)
+	local best = nil
+	for _, srv in ipairs(servers) do
+		if srv.id ~= game.JobId then
+			best = srv
+			break
+		end
+	end
+	if not best then return false end
+	if onlyIfSmaller and pid == game.PlaceId then
+		local curPop = #Players:GetPlayers()
+		if curPop <= 2 or (best.playing or 999) >= curPop then
+			return false
+		end
+	end
+	state.lastReturnAttempt = os.clock()
+	state.customReturnPending = true
+	state.customReturnAttemptAt = os.clock()
+	state.customReturnFailed = false
+	state.pendingPostRunReturn = false
+	if state.autoExecuteOnTeleport then queueTeleportReload() end
+	saveConfig()
+	if statusLabel then
+		pcall(function() statusLabel.Text = string.format("  Joining emptiest server (%d players)...", tonumber(best.playing) or 0) end)
+	end
+	local okTp = pcall(function() TeleportService:TeleportToPlaceInstance(pid, best.id, LocalPlayer) end)
+	if not okTp then
+		state.customReturnPending = false
+		state.customReturnFailed = true
+		state.customReturnFailedAt = os.clock()
+		saveConfig()
+		return false
+	end
+	return true
+end
+
+local function returnToCustomServer(statusLabel)
+	if state.returnServerMode == "lobby" then return false end
+	if state.customReturnFailed and (os.clock() - (state.customReturnFailedAt or 0)) < 45 then return false end
+	if state.customReturnPending then
+		if (os.clock() - (state.customReturnAttemptAt or 0)) < 4.5 then return true end
+		state.customReturnPending = false
+		state.customReturnFailed = true
+		state.customReturnFailedAt = os.clock()
+		state.pendingPostRunReturn = false
+		saveConfig()
+		if statusLabel then pcall(function() statusLabel.Text = "  [Server] Saved server closed -> Lobby fallback" end) end
+		return false
+	end
+	if (os.clock() - state.lastReturnAttempt) < 12 then return false end
+	if state.returnServerMode == "emptiest" then
+		local gmNow = workspace:GetAttribute("GamemodeId") or "overworld"
+		local pid = (gmNow == "overworld") and game.PlaceId or (state.preRunPlaceId > 0 and state.preRunPlaceId or state.savedServerPlaceId)
+		if pid <= 0 then return false end
+		return teleportToEmptiestServer(pid, statusLabel, gmNow == "overworld")
+	end
+	local tpId, tjId = 0, ""
+	if state.returnServerMode == "previous" then tpId, tjId = state.preRunPlaceId, state.preRunJobId
+	elseif state.returnServerMode == "saved" then tpId, tjId = state.savedServerPlaceId, state.savedServerJobId end
+	if tpId <= 0 or tjId == "" or (tpId == game.PlaceId and tjId == game.JobId) then return false end
+	state.lastReturnAttempt = os.clock()
+	state.customReturnPending = true
+	state.customReturnAttemptAt = os.clock()
+	state.customReturnFailed = false
+	if state.autoExecuteOnTeleport then queueTeleportReload() end
+	saveConfig()
+	if statusLabel then statusLabel.Text = "  Returning to custom server..." end
+	local okTp = pcall(function() TeleportService:TeleportToPlaceInstance(tpId, tjId, LocalPlayer) end)
+	if not okTp then
+		state.customReturnPending = false
+		state.customReturnFailed = true
+		state.customReturnFailedAt = os.clock()
+		state.pendingPostRunReturn = false
+		saveConfig()
+		return false
+	end
+	return true
+end
+
+local function hopToNextPublicServer(statusLabel)
+	if (os.clock() - state.lastServerHop) < 12 then return false end
+	state.lastServerHop = os.clock()
+	state.visitedHopServers[game.JobId] = true
+	if statusLabel then pcall(function() statusLabel.Text = "  Server Hop: Finding server..." end) end
+	local servers = fetchPublicServers(game.PlaceId)
+	local chosenId = nil
+	if #servers > 0 then
+		local pool = {}
+		for _, srv in ipairs(servers) do
+			if srv.id ~= game.JobId and not state.visitedHopServers[srv.id] then table.insert(pool, srv.id) end
+		end
+		if #pool == 0 then
+			state.visitedHopServers = { [game.JobId] = true }
+			for _, srv in ipairs(servers) do
+				if srv.id ~= game.JobId then table.insert(pool, srv.id) end
+			end
+		end
+		if #pool > 0 then chosenId = pool[math.random(1, math.min(#pool, 10))] end
 	end
 	if state.autoExecuteOnTeleport then queueTeleportReload() end
 	saveConfig()
@@ -2701,16 +2933,16 @@ local function stepAutoRaidAndStage(statusLabel)
 					pcall(function() statusLabel.Text = string.format("  [Raid] Cooldown %d:%02d", math.floor(rem / 60), rem % 60) end)
 				end
 			else
-				recordPreRunServer()
-				local candidates = {}
-				if state.raidBaseId == "offered" and RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
-					local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
-					if okP and type(pL) == "table" then
-						for _, pr in ipairs(pL) do if pr.baseId then table.insert(candidates, pr.baseId) end end
+				local candidates, isPriorityOffered = state.getOfferedRaidCandidates()
+				if #candidates == 0 and isPriorityOffered then
+					state.raidNoOfferedMatch = true
+					if statusLabel and not state.autoFarm and not state.fullAutoQuest and not state.autoBoss then
+						pcall(function() statusLabel.Text = "  [Raid] No enabled map offered today" end)
 					end
-				elseif state.raidBaseId and state.raidBaseId ~= "offered" then
-					table.insert(candidates, state.raidBaseId)
+					return
 				end
+				state.raidNoOfferedMatch = false
+				recordPreRunServer()
 				if #candidates == 0 then table.insert(candidates, "marines") end
 				local chosenBase, hitWait = candidates[1], false
 				for _, bId in ipairs(candidates) do
@@ -2924,6 +3156,7 @@ local statusDot = Instance.new("Frame", statusPill)
 statusDot.Position, statusDot.Size, statusDot.BackgroundColor3, statusDot.BorderSizePixel = UDim2.fromOffset(9, 8), UDim2.fromOffset(8, 8), THEME.green, 0
 addCorner(statusDot, 99)
 local statusBadge = mkLbl(statusPill, UDim2.fromOffset(20, 0), UDim2.new(1, -26, 1, 0), "  Idle", THEME.text, 11, false, Enum.Font.GothamSemibold)
+state.statusBadge = statusBadge
 statusBadge.TextTruncate = Enum.TextTruncate.AtEnd
 
 function state.openItemsBag()
@@ -3205,20 +3438,11 @@ do
 	uiRefs.questPreviewLbl = mkLbl(farmL, UDim2.fromOffset(10,216), UDim2.new(1,-20,0,44), "Quest: (none detected)", Color3.fromRGB(147,197,253), 11, true)
 
 	createToggleRow(farmR, "Left-Click Attack", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.autoClick, THEME.green, function(v) state.autoClick=v end)
-	createToggleRow(farmR, "Auto Abilities", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.autoAbilities, THEME.green, function(v) state.autoAbilities=v end)
-	uiRefs.abilitySlotDropdown = createDropdown({
-		parent=farmR, title="Ability Slots", pos=UDim2.fromOffset(8,80), size=UDim2.new(1,-16,0,28), multi=true,
-		getItems=getAbilitySlotChoices, isSelected=function(v) return state.abilitySlots[v]==true end,
-		onToggle=function(v) state.abilitySlots[v]=not(state.abilitySlots[v]==true) end,
-		onSelectAll=function() for i=1,10 do state.abilitySlots[i]=true end end, onClear=function() for i=1,10 do state.abilitySlots[i]=false end end,
-		getDisplayText=function() local t={} for i=1,10 do if state.abilitySlots[i] then table.insert(t,tostring(i)) end end return #t==0 and "None" or (#t==10 and "All (1-10)" or table.concat(t,",")) end,
-	})
-	createDropdown({ parent=farmR, title="Cast Delay", pos=UDim2.fromOffset(8,114), size=UDim2.new(1,-16,0,28), multi=false, stateKey="abilityInterval", getItems=function() return CHOICES.ABILITY_INTERVAL end, getDisplayText=function() return string.format("%.2fs", state.abilityInterval) end })
-	createToggleRow(farmR, "Quest Priority Mode", UDim2.fromOffset(8,148), UDim2.new(1,-16,0,30), state.questPriority, THEME.amber, function(v) state.questPriority=v end)
-	createToggleRow(farmR, "Auto World Travel", UDim2.fromOffset(8,184), UDim2.new(1,-16,0,30), state.autoWorldTravel, THEME.green, function(v) state.autoWorldTravel=v end)
-	createToggleRow(farmR, "Retreat on Stop", UDim2.fromOffset(8,220), UDim2.new(1,-16,0,30), state.autoRetreatOnStop, THEME.green, function(v) state.autoRetreatOnStop=v end)
-	createToggleRow(farmR, "Pior Spirit User", UDim2.fromOffset(8,256), UDim2.new(1,-16,0,30), state.prioritizeOverworldBoss, THEME.amber, function(v) state.prioritizeOverworldBoss=v end)
-	createToggleRow(farmR, "Server Hop (Spirit User)", UDim2.fromOffset(8,292), UDim2.new(1,-16,0,30), state.hopForMiniBoss, THEME.purple, function(v) state.hopForMiniBoss=v end)
+	createToggleRow(farmR, "Quest Priority Mode", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.questPriority, THEME.amber, function(v) state.questPriority=v end)
+	createToggleRow(farmR, "Auto World Travel", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.autoWorldTravel, THEME.green, function(v) state.autoWorldTravel=v end)
+	createToggleRow(farmR, "Retreat on Stop", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.autoRetreatOnStop, THEME.green, function(v) state.autoRetreatOnStop=v end)
+	createToggleRow(farmR, "Pior Spirit User", UDim2.fromOffset(8,152), UDim2.new(1,-16,0,30), state.prioritizeOverworldBoss, THEME.amber, function(v) state.prioritizeOverworldBoss=v end)
+	createToggleRow(farmR, "Server Hop (Spirit User)", UDim2.fromOffset(8,188), UDim2.new(1,-16,0,30), state.hopForMiniBoss, THEME.purple, function(v) state.hopForMiniBoss=v end)
 
 	local bL, bR = createCard(fBossV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(fBossV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createStateButton(bL, "Auto Overworld Boss", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoBoss", function(on) if not on then cancelActiveTween() retreatUnits() statusBadge.Text="  Idle" end end)
@@ -3318,12 +3542,38 @@ do
 	local stV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Stage", "Raid(Quest)", 4, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 	local svV = makeSubTabBtn(raidSubBar, pages.Raids, raidSubBtns, raidSubViews, "Server", "Server", 5, 5, state.raidsSubTab, function(k) state.raidsSubTab=k end)
 
-	local rL, rR = createCard(rV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(rV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+	local rL, rR = createCard(rV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(rV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createStateButton(rL, "Auto Raid", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoRaid")
-	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() if state.raidBaseId=="offered" then return "Today's Offered" end local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(state.raidBaseId) if b and b.displayName then return b.displayName end for _,fb in ipairs(CHOICES.FALLBACK_RAIDS) do if fb.value==state.raidBaseId then return fb.label end end return state.raidBaseId end })
-	createDropdown({ parent=rL, title="Tier", pos=UDim2.fromOffset(8,80), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidTier", getItems=getRaidTierChoices, getDisplayText=function() return state.raidTier==0 and "Intro (0)" or ("Tier "..state.raidTier) end })
-	createToggleRow(rL, "Farm Other on Raid Wait", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.raidWaitFallbackFarm, THEME.amber, function(v) state.raidWaitFallbackFarm=v end)
-	uiRefs.raidCooldownLbl = mkLbl(rL, UDim2.fromOffset(10,152), UDim2.new(1,-20,0,24), "Raid Status: Ready", THEME.muted, 11, false, Enum.Font.GothamSemibold)
+	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,44), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() if state.raidBaseId=="offered" then return "Offered (Map Priority)" end local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(state.raidBaseId) if b and b.displayName then return b.displayName end for _,fb in ipairs(CHOICES.FALLBACK_RAIDS) do if fb.value==state.raidBaseId then return fb.label end end return state.raidBaseId end })
+	createDropdown({ parent=rL, title="Tier", pos=UDim2.fromOffset(8,76), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidTier", getItems=getRaidTierChoices, getDisplayText=function() return state.raidTier==0 and "Intro (0)" or ("Tier "..state.raidTier) end })
+	createToggleRow(rL, "Farm Other on Raid Wait", UDim2.fromOffset(8,108), UDim2.new(1,-16,0,28), state.raidWaitFallbackFarm, THEME.amber, function(v) state.raidWaitFallbackFarm=v end)
+	uiRefs.raidCooldownLbl = mkLbl(rL, UDim2.fromOffset(10,138), UDim2.new(1,-20,0,20), "Raid Status: Ready", THEME.muted, 11, false, Enum.Font.GothamSemibold)
+	mkLbl(rL, UDim2.fromOffset(10,160), UDim2.new(1,-20,0,16), "Map Priority (Toggle & ^/v):", THEME.muted, 10, false, Enum.Font.GothamSemibold)
+	local raidMapScroll = Instance.new("ScrollingFrame", rL)
+	raidMapScroll.Position, raidMapScroll.Size, raidMapScroll.BackgroundColor3, raidMapScroll.BackgroundTransparency, raidMapScroll.BorderSizePixel, raidMapScroll.ScrollBarThickness, raidMapScroll.CanvasSize = UDim2.fromOffset(8,178), UDim2.new(1,-16,0,122), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(raidMapScroll, 7) addStroke(raidMapScroll, THEME.border, 0.90)
+	uiRefs.rebuildRaidMapListUI = function()
+		state.syncRaidMapSettings()
+		for _, c in ipairs(raidMapScroll:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+		local list, rowH = state.raidPriority, 24
+		for idx, bId in ipairs(list) do
+			local bDef = RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(bId)
+			local enabled = state.raidSelectedMaps[bId] ~= false
+			local row = Instance.new("Frame", raidMapScroll)
+			row.Position, row.Size, row.BackgroundColor3, row.BackgroundTransparency, row.BorderSizePixel = UDim2.fromOffset(4, (idx-1)*(rowH+3)+4), UDim2.new(1,-12,0,rowH), THEME.control, enabled and 0.1 or 0.45, 0 addCorner(row, 5)
+			local enBtn = createPrimaryButton(row, enabled and "ON" or "OFF", UDim2.fromOffset(3,2), UDim2.fromOffset(32,20), enabled and THEME.green or THEME.card, function()
+				state.raidSelectedMaps[bId] = not enabled
+				if state.autoExecuteOnTeleport then saveConfig() end
+				uiRefs.rebuildRaidMapListUI()
+			end)
+			enBtn.TextSize = 9
+			local lbl = mkLbl(row, UDim2.fromOffset(39,0), UDim2.new(1,-92,1,0), string.format("#%d %s", idx, (bDef and bDef.displayName) or bId), enabled and THEME.text or THEME.muted, 11, false, Enum.Font.GothamSemibold)
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			createPrimaryButton(row, "^", UDim2.new(1,-48,0,2), UDim2.fromOffset(21,20), THEME.card, function() if idx>1 then list[idx],list[idx-1]=list[idx-1],list[idx] if state.autoExecuteOnTeleport then saveConfig() end uiRefs.rebuildRaidMapListUI() end end).TextSize = 10
+			createPrimaryButton(row, "v", UDim2.new(1,-24,0,2), UDim2.fromOffset(21,20), THEME.card, function() if idx<#list then list[idx],list[idx+1]=list[idx+1],list[idx] if state.autoExecuteOnTeleport then saveConfig() end uiRefs.rebuildRaidMapListUI() end end).TextSize = 10
+		end
+		raidMapScroll.CanvasSize = UDim2.fromOffset(0, #list * (rowH + 3) + 8)
+	end
+	uiRefs.rebuildRaidMapListUI()
 	createToggleRow(rR, "Auto-Start Raid Lobby", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.raidAutoStart, THEME.green, function(v) state.raidAutoStart=v end)
 	createToggleRow(rR, "Auto-Engage Waves & TP", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.raidAutoEngage, THEME.green, function(v) state.raidAutoEngage=v end)
 	createToggleRow(rR, "Auto-Vote Boons (Priority)", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.autoVoteBoons, THEME.green, function(v) state.autoVoteBoons=v end)
@@ -3394,8 +3644,9 @@ do
 		local svL, svR = createCard(svV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(svV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 		createDropdown({ parent=svL, title="Return To", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,30), multi=false, stateKey="returnServerMode", getItems=function() return CHOICES.RETURN_SERVER_MODE end, getDisplayText=function() for _,c in ipairs(CHOICES.RETURN_SERVER_MODE) do if c.value==state.returnServerMode then return c.label end end return "Lobby (Normal)" end })
 		createToggleRow(svL, "Auto Return After Match", UDim2.fromOffset(8,46), UDim2.new(1,-16,0,30), state.autoReturnPostRun, THEME.green, function(v) state.autoReturnPostRun=v end)
-		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId saveConfig() statusBadge.Text="  Saved current server!" end)
-		createPrimaryButton(svL, "Return to Picked Server Now", UDim2.fromOffset(8,120), UDim2.new(1,-16,0,30), THEME.green, function() if not returnToCustomServer(statusBadge) then statusBadge.Text="  No custom server saved" end end)
+		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId state.savedServerIsPrivate=(game.PrivateServerId~="" or game.PrivateServerOwnerId~=0) state.customReturnFailed=false state.customReturnPending=false saveConfig() statusBadge.Text="  Saved current server!" end)
+		createPrimaryButton(svL, "Return to Picked Server Now", UDim2.fromOffset(8,120), UDim2.new(1,-16,0,30), THEME.green, function() state.customReturnFailed=false state.customReturnPending=false state.lastReturnAttempt=0 if not returnToCustomServer(statusBadge) then statusBadge.Text="  No custom server saved" end end)
+		createPrimaryButton(svL, "Join Emptiest Server Now", UDim2.fromOffset(8,156), UDim2.new(1,-16,0,30), THEME.purple, function() task.spawn(function() local gmNow=workspace:GetAttribute("GamemodeId") or "overworld" local pid=(gmNow=="overworld") and game.PlaceId or (state.preRunPlaceId>0 and state.preRunPlaceId or state.savedServerPlaceId) if not teleportToEmptiestServer(pid, statusBadge, false) then statusBadge.Text="  No emptier public server found" end end) end)
 		uiRefs.serverInfoLbl = mkLbl(svR, UDim2.fromOffset(10,10), UDim2.new(1,-20,1,-20), "Current Job: -\nPre-Run Job: -\nSaved Private: -", Color3.fromRGB(147,197,253), 11, true, Enum.Font.Code)
 	end
 end
@@ -3404,9 +3655,40 @@ end
 do
 	local cfgSubBar = Instance.new("Frame", pages.Config) cfgSubBar.Size, cfgSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
 	local cfgSubViews, cfgSubBtns = {}, {}
-	local gV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "General", "General", 1, 3, state.configSubTab, function(k) state.configSubTab=k end)
-	local aV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "AfkBot", "AFK BOT", 2, 3, state.configSubTab, function(k) state.configSubTab=k end)
-	local wV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "Webhook", "Webhook", 3, 3, state.configSubTab, function(k) state.configSubTab=k end)
+	if state.configSubTab ~= "General" and state.configSubTab ~= "SkillCast" and state.configSubTab ~= "AfkBot" and state.configSubTab ~= "Webhook" then state.configSubTab = "General" end
+	local gV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "General", "General", 1, 4, state.configSubTab, function(k) state.configSubTab=k end)
+	local scV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "SkillCast", "SKILL CAST", 2, 4, state.configSubTab, function(k) state.configSubTab=k end)
+	local aV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "AfkBot", "AFK BOT", 3, 4, state.configSubTab, function(k) state.configSubTab=k end)
+	local wV = makeSubTabBtn(cfgSubBar, pages.Config, cfgSubBtns, cfgSubViews, "Webhook", "Webhook", 4, 4, state.configSubTab, function(k) state.configSubTab=k end)
+
+	local scL, scR = createCard(scV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(scV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+	createToggleRow(scL, "Auto Abilities", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.autoAbilities, THEME.green, function(v) state.autoAbilities=v end)
+	uiRefs.abilitySlotDropdown = createDropdown({
+		parent=scL, title="Ability Slots", pos=UDim2.fromOffset(8,48), size=UDim2.new(1,-16,0,28), multi=true,
+		getItems=getAbilitySlotChoices, isSelected=function(v) return state.abilitySlots[v]==true end,
+		onToggle=function(v) state.abilitySlots[v]=not(state.abilitySlots[v]==true) end,
+		onSelectAll=function() for i=1,10 do state.abilitySlots[i]=true end end, onClear=function() for i=1,10 do state.abilitySlots[i]=false end end,
+		getDisplayText=function() local t={} for i=1,10 do if state.abilitySlots[i] then table.insert(t,tostring(i)) end end return #t==0 and "None" or (#t==10 and "All (1-10)" or table.concat(t,",")) end,
+	})
+	createDropdown({ parent=scL, title="Cast Delay", pos=UDim2.fromOffset(8,82), size=UDim2.new(1,-16,0,28), multi=false, stateKey="abilityInterval", getItems=function() return CHOICES.ABILITY_INTERVAL end, getDisplayText=function() return string.format("%.2fs", state.abilityInterval) end })
+	mkLbl(scL, UDim2.fromOffset(10,118), UDim2.new(1,-20,1,-126), "Normal mode casts the selected Ability Slots at Cast Delay intervals across Farm, Boss, Raid, Stage & Tower.", Color3.fromRGB(147,197,253), 11, true)
+
+	createToggleRow(scR, "Smart Cast (Shield Mode)", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.smartCastEnabled, THEME.amber, function(v) state.smartCastEnabled=v end)
+	uiRefs.shieldBreakDropdown = createDropdown({
+		parent=scR, title="Break Shield", pos=UDim2.fromOffset(8,48), size=UDim2.new(1,-16,0,28), multi=true,
+		getItems=getAbilitySlotChoices, isSelected=function(v) return state.shieldBreakSlots[v]==true end,
+		onToggle=function(v) state.shieldBreakSlots[v]=not(state.shieldBreakSlots[v]==true) end,
+		onSelectAll=function() for i=1,10 do state.shieldBreakSlots[i]=true end end, onClear=function() for i=1,10 do state.shieldBreakSlots[i]=false end end,
+		getDisplayText=function() local t={} for i=1,10 do if state.shieldBreakSlots[i] then table.insert(t,tostring(i)) end end return #t==0 and "None" or (#t==10 and "All (1-10)" or table.concat(t,",")) end,
+	})
+	uiRefs.shieldBrokenDropdown = createDropdown({
+		parent=scR, title="After Break", pos=UDim2.fromOffset(8,82), size=UDim2.new(1,-16,0,28), multi=true,
+		getItems=getAbilitySlotChoices, isSelected=function(v) return state.shieldBrokenSlots[v]==true end,
+		onToggle=function(v) state.shieldBrokenSlots[v]=not(state.shieldBrokenSlots[v]==true) end,
+		onSelectAll=function() for i=1,10 do state.shieldBrokenSlots[i]=true end end, onClear=function() for i=1,10 do state.shieldBrokenSlots[i]=false end end,
+		getDisplayText=function() local t={} for i=1,10 do if state.shieldBrokenSlots[i] then table.insert(t,tostring(i)) end end return #t==0 and "None" or (#t==10 and "All (1-10)" or table.concat(t,",")) end,
+	})
+	mkLbl(scR, UDim2.fromOffset(10,118), UDim2.new(1,-20,1,-126), "When Smart Cast is ON:\n• Enemy has Shield/Guard -> casts Break Shield slots.\n• Shield broken (or no shield) -> casts After Break slots.", Color3.fromRGB(147,197,253), 11, true)
 
 	local cfgL, cfgR = createCard(gV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(gV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createToggleRow(cfgL, "Auto Execute on Teleport", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.autoExecuteOnTeleport, THEME.green, function(v) state.autoExecuteOnTeleport=v syncAutoExecuteSetup() statusBadge.Text = v and "  Auto-Execute Enabled" or "  Auto-Execute Disabled" end)
@@ -3479,6 +3761,17 @@ do
 	mkLbl(afkL, UDim2.fromOffset(10,92), UDim2.new(1,-20,1,-100), "Disables 3D rendering and hides game UIs while keeping Zck Hub & AFK stats visible to save CPU/GPU across multiple Roblox tabs.\n\nAFK time and farmed Gems / Gold / Raid Medals stay saved across server hops & teleports.", THEME.muted, 11, true)
 	uiRefs.afkBotSummaryLbl = mkLbl(afkR, UDim2.fromOffset(12,12), UDim2.new(1,-24,1,-24), "AFK Time: 00:00:00\nGems Farmed: +0\nGold Farmed: +0\nRaid Medals: +0", Color3.fromRGB(147,197,253), 13, true, Enum.Font.GothamSemibold)
 
+	uiRefs.afkBackdrop = Instance.new("Frame", screenGui)
+	uiRefs.afkBackdrop.Name = "ZckAfkBlackBackdrop"
+	uiRefs.afkBackdrop.Position = UDim2.fromOffset(0, -80)
+	uiRefs.afkBackdrop.Size = UDim2.new(1, 0, 1, 160)
+	uiRefs.afkBackdrop.BackgroundColor3 = Color3.fromRGB(10, 12, 16)
+	uiRefs.afkBackdrop.BackgroundTransparency = 0
+	uiRefs.afkBackdrop.BorderSizePixel = 0
+	uiRefs.afkBackdrop.Active = false
+	uiRefs.afkBackdrop.Visible = false
+	uiRefs.afkBackdrop.ZIndex = -5
+
 	uiRefs.afkStatsHud = Instance.new("Frame", screenGui)
 	uiRefs.afkStatsHud.Name = "ZckAfkStatsHud"
 	uiRefs.afkStatsHud.Position = UDim2.new(0, 18, 1, -134)
@@ -3512,6 +3805,7 @@ do
 					end
 				end
 			end
+			if uiRefs.afkBackdrop then uiRefs.afkBackdrop.Visible = true end
 			if uiRefs.afkStatsHud then uiRefs.afkStatsHud.Visible = true end
 		else
 			pcall(function() rs:Set3dRenderingEnabled(true) end)
@@ -3521,6 +3815,7 @@ do
 				end
 			end
 			state.afkHiddenGuis = {}
+			if uiRefs.afkBackdrop then uiRefs.afkBackdrop.Visible = false end
 			if uiRefs.afkStatsHud then uiRefs.afkStatsHud.Visible = false end
 		end
 	end
@@ -3678,7 +3973,7 @@ local function updateLiveLabels()
 	if state.updateAfkStats then state.updateAfkStats() end
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
-	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
+	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.shieldBreakDropdown.refresh() uiRefs.shieldBrokenDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
 	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
 	if uiRefs.webhookStatusLbl then
 		local remWh = math.max(0, (state.webhookInterval or 300) - (os.time() - (tonumber(state.lastWebhookUnix) or 0)))
@@ -3809,7 +4104,7 @@ function state.mainStep()
 				local topTask = state.getActivePriorityTask and state.getActivePriorityTask() or nil
 				local raidOnWait = state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()
 				if raidOnWait and state.raidWaitFallbackFarm and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
-				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower")
+				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower") or (topTask == "autoRaid" and state.raidNoOfferedMatch and state.raidWaitFallbackFarm ~= false)
 				if raidOnWait and state.raidWaitFallbackFarm == false then allowOther = false topTask = nil end
 				if uiRefs.raidCooldownLbl then
 					if raidOnWait then
@@ -3850,8 +4145,23 @@ function state.mainStep()
 					end
 					if not skipCombat then
 						local wn = resolveWorldName(state.farmWorld)
-						if state.fullAutoQuest and activeQWorld and state.autoWorldTravel then ensureWorldTravel(activeQWorld, statusBadge) wn = activeQWorld
-						elseif state.autoFarm and state.autoWorldTravel then ensureWorldTravel(wn, statusBadge) end
+						if state.fullAutoQuest and activeQWorld and state.autoWorldTravel then
+							state.huntingMiniBossWorld = nil
+							ensureWorldTravel(activeQWorld, statusBadge)
+							wn = activeQWorld
+						elseif (state.prioritizeOverworldBoss or state.hopForMiniBoss) and state.autoFarm and not state.fullAutoQuest then
+							local bossWorld = getLiveBossCampWorld()
+							if bossWorld then
+								state.huntingMiniBossWorld = bossWorld
+								wn = bossWorld
+							else
+								state.huntingMiniBossWorld = nil
+							end
+							if state.autoWorldTravel then ensureWorldTravel(wn, statusBadge) end
+						elseif state.autoFarm and state.autoWorldTravel then
+							state.huntingMiniBossWorld = nil
+							ensureWorldTravel(wn, statusBadge)
+						end
 						local target, isQ, campF = state.currentTarget, false, nil
 						local liveMiniBoss = nil
 						if (state.prioritizeOverworldBoss or state.hopForMiniBoss) and state.autoFarm and not state.fullAutoQuest then
