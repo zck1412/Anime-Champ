@@ -157,7 +157,7 @@ local CHOICES = {
 	TRAIT_SLOT = { {label="Slot 1 Only",value=1}, {label="Slot 2 Only",value=2}, {label="Both Slots (1 & 2)",value=0} },
 	TOKEN_RESERVE = { {label="No Reserve (0)",value=0}, {label="Reserve 10",value=10}, {label="Reserve 25",value=25}, {label="Reserve 50",value=50}, {label="Reserve 100",value=100} },
 	TP_CATEGORY = { {label="Worlds",value="Worlds"}, {label="Champion City Hub",value="Hub"}, {label="NPCs",value="NPCs"}, {label="Boss Gates",value="BossGates"}, {label="Banners",value="Banners"}, {label="Merchants",value="Merchants"}, {label="Machines",value="Machines"} },
-	MERCHANT_CURRENCY = { {label="Gold (Gold Merchant)",value="GoldMerchant"}, {label="Raid Medals (Raid Merchant)",value="RaidMerchant"}, {label="Comet Shards (Shard Merchant)",value="ShardMerchant"}, {label="Defense Crystals (Defense Merchant)",value="DefenseMerchant"}, {label="Tower Coins (Tower Merchant)",value="TowerMerchant"} },
+	MERCHANT_CURRENCY = { {label="Gold Merchant (Gold)",value="GoldMerchant"}, {label="Raid Merchant (Raid Medals)",value="RaidMerchant"}, {label="Tower Merchant (Tower Coins)",value="TowerMerchant"} },
 	TOWER_TYPE = { {label="Infinite Tower",value="infinite"}, {label="Elemental Tower",value="elemental"} },
 	STAT_GRADE = { {label="A or Better",value="A"}, {label="S or Better",value="S"}, {label="SS or Better",value="SS"}, {label="SSS Only",value="SSS"} },
 	STAT_NAMES = { {label="Strength",value="strength"}, {label="Spirit",value="spirit"}, {label="Vitality",value="vitality"} },
@@ -255,7 +255,7 @@ local state = {
 	shieldBreakSlots = { [1]=true,[2]=false,[3]=false,[4]=false,[5]=false,[6]=false,[7]=false,[8]=false,[9]=false,[10]=false },
 	shieldBrokenSlots = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=false,[8]=false,[9]=false,[10]=false },
 	smartBudgetCast = false, smartBudgetBasicHits = 2, pendingSkillDmg = nil,
-	questPriority = false, prioritizeOverworldBoss = true, hopForMiniBoss = false, lastServerHop = 0, scriptLoadedAt = os.clock(), visitedHopServers = {}, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
+	questPriority = false, prioritizeOverworldBoss = true, prioritizeGemCamps = false, hopForMiniBoss = false, lastServerHop = 0, scriptLoadedAt = os.clock(), visitedHopServers = {}, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
 	farmWorld = "Current", maxRange = 0, tweenSpeed = 90, offsetZ = 6, offsetY = 0, engageRange = 18,
 	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {},
 	activeTween = nil, currentTarget = nil, clickedTarget = nil,
@@ -266,8 +266,8 @@ local state = {
 	autoBoss = false, bossWorld = "Current", autoRepairGate = true, autoChallengeBoss = true, autoOpenChest = true,
 	bossCooldownEnd = 0, isDoingBossRun = false,
 	tpCategory = "Worlds", autoBuyMerchants = false,
-	selectedMerchants = { GoldMerchant=false, RaidMerchant=false, ShardMerchant=false, DefenseMerchant=false, TowerMerchant=false },
-	selectedMerchantItems = {}, lastMerchantCheck = 0,
+	selectedMerchants = { GoldMerchant=false, RaidMerchant=false, TowerMerchant=false },
+	selectedMerchantItems = {}, merchantItemQtys = {}, lastMerchantCheck = 0,
 	autoClaimRewards = false,
 	rewardSources = { daily_bonus=true, milestones=true, season_pass=true, countdown_pack=true, free_store=true, discoveries=true, gifts=false },
 	lastRewardCheck = 0,
@@ -311,11 +311,11 @@ local state = {
 -- Persistence & Auto-Execute on Teleport
 local CFG_FOLDER, CFG_PATH = "ACXStudio", "ACXStudio/config.json"
 local PERSIST_KEYS = {
-	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","smartBudgetCast","smartBudgetBasicHits","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
+	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","smartBudgetCast","smartBudgetBasicHits","questPriority","prioritizeOverworldBoss","prioritizeGemCamps","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
-	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","autoBuyMerchants",
+	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
@@ -1347,16 +1347,57 @@ local function executeTeleport(entry, statusLabel)
 	end
 end
 
--- Auto Buy Merchants
+-- Auto Buy Merchants (3 active merchants: GoldMerchant, RaidMerchant, TowerMerchant)
+local function getActiveMerchantSet()
+	return { GoldMerchant = true, RaidMerchant = true, TowerMerchant = true }
+end
+
+local function getOfferPurchaseCap(mId, off, snap, weekNum)
+	local pack = (MerchantCatalog and MerchantCatalog.getPackSize and MerchantCatalog.getPackSize(off)) or (off.packSize or 1)
+	local cap = (MerchantCatalog and MerchantCatalog.maxQuantity) or 99
+	if MerchantCatalog and MerchantCatalog.getMaxPurchaseQuantity then
+		local okM, mQty = pcall(MerchantCatalog.getMaxPurchaseQuantity, off)
+		if okM and type(mQty) == "number" and mQty > 0 then cap = math.min(cap, mQty) end
+	end
+	if snap and MerchantCatalog and MerchantCatalog.weeklyLeft and MerchantCatalog.weeklyKey then
+		local wRec = snap.MerchantWeeklyBuys and snap.MerchantWeeklyBuys[MerchantCatalog.weeklyKey(mId, off.itemId)]
+		local okW, wLeft = pcall(MerchantCatalog.weeklyLeft, off, wRec, weekNum or 0)
+		if okW and type(wLeft) == "number" and wLeft >= 0 then cap = math.min(cap, wLeft) end
+	elseif off.weeklyLimit then
+		cap = math.min(cap, off.weeklyLimit)
+	end
+	return math.max(0, cap), pack
+end
+
 local function getMerchantItemChoices()
 	local seen, out = {}, {}
 	if not MerchantCatalog or not MerchantCatalog.getAll then return out end
+	local activeSet = getActiveMerchantSet()
+	local hasSelected = false
+	for mId, on in pairs(state.selectedMerchants) do
+		if on and activeSet[mId] then hasSelected = true break end
+	end
+	if not hasSelected then return out end
+	local snap = getDataSnapshot()
+	local now = workspace:GetServerTimeNow()
+	local weekNum = (QuestsConfig and QuestsConfig.dailyWeekOf) and QuestsConfig.dailyWeekOf(now) or 0
+	local curNames = { gold = "Gold", raid_medal = "Medals", tower_coin = "Tower Coins" }
 	for mId, m in pairs(MerchantCatalog.getAll()) do
-		for _, off in ipairs(m.offers or {}) do
-			if off.itemId and not seen[off.itemId] then
-				seen[off.itemId] = true
-				local d = ItemDefs and ItemDefs.get and ItemDefs.get(off.itemId)
-				table.insert(out, { label = string.format("%s (%s)", (d and d.displayName) or off.itemId, m.displayName or mId), value = off.itemId })
+		if activeSet[mId] and state.selectedMerchants[mId] then
+			local cName = curNames[m.currencyId] or tostring(m.currencyId or "")
+			for _, off in ipairs(m.offers or {}) do
+				if off.itemId and not seen[off.itemId] then
+					seen[off.itemId] = true
+					local d = ItemDefs and ItemDefs.get and ItemDefs.get(off.itemId)
+					local cap, pack = getOfferPurchaseCap(mId, off, snap, weekNum)
+					local price = (MerchantCatalog.getTotalPrice and MerchantCatalog.getTotalPrice(off, pack)) or (off.price or 0)
+					local maxPerBuy = (cap > 0) and cap or ((MerchantCatalog.maxQuantity) or 99)
+					table.insert(out, {
+						label = string.format("%s (%s %s, Max %d)", (d and d.displayName) or off.itemId, tostring(price), cName, maxPerBuy),
+						value = off.itemId,
+						maxQty = maxPerBuy,
+					})
+				end
 			end
 		end
 	end
@@ -1364,27 +1405,90 @@ local function getMerchantItemChoices()
 	return out
 end
 
+function state.pruneMerchantItemsForSelected()
+	local valid = {}
+	for _, it in ipairs(getMerchantItemChoices()) do valid[it.value] = true end
+	for itemId in pairs(state.selectedMerchantItems) do
+		if not valid[itemId] then state.selectedMerchantItems[itemId] = nil end
+	end
+end
+
+function state.getMerchantCostSummary()
+	local snap = getDataSnapshot()
+	local it = (snap and snap.Items) or {}
+	local activeSet = getActiveMerchantSet()
+	local curNames = { gold = "Gold", raid_medal = "Raid Medals", tower_coin = "Tower Coins" }
+	local header = string.format("Gold: %d | Medals: %d | Tower: %d", it.gold or 0, it.raid_medal or 0, it.tower_coin or 0)
+	local hasM = false
+	for mId, on in pairs(state.selectedMerchants) do
+		if on and activeSet[mId] then hasM = true break end
+	end
+	if not hasM or not MerchantCatalog or not MerchantCatalog.getAll then
+		return header .. "\nSelect a Merchant to view costs."
+	end
+	local hasI = next(state.selectedMerchantItems) ~= nil
+	local now = workspace:GetServerTimeNow()
+	local weekNum = (QuestsConfig and QuestsConfig.dailyWeekOf) and QuestsConfig.dailyWeekOf(now) or 0
+	local lines, costByCur = {}, {}
+	for mId, m in pairs(MerchantCatalog.getAll()) do
+		if activeSet[mId] and state.selectedMerchants[mId] then
+			local bal = it[m.currencyId] or 0
+			local cName = curNames[m.currencyId] or tostring(m.currencyId or "")
+			for _, off in ipairs(m.offers or {}) do
+				if not hasI or state.selectedMerchantItems[off.itemId] then
+					local cap, pack = getOfferPurchaseCap(mId, off, snap, weekNum)
+					local reqQty = math.clamp(math.floor(tonumber(state.merchantItemQtys and state.merchantItemQtys[off.itemId]) or 0), 0, math.max(cap, 1))
+					local price = (MerchantCatalog.getTotalPrice and MerchantCatalog.getTotalPrice(off, pack)) or (off.price or 0)
+					if price > 0 and cap >= pack then
+						local maxAffordPacks = math.floor(bal / price)
+						local maxCapPacks = math.floor(cap / pack)
+						local packs = (reqQty > 0) and math.min(math.floor(reqQty / pack), maxCapPacks) or math.min(maxAffordPacks, maxCapPacks)
+						if reqQty > 0 and packs == 0 and reqQty < pack then packs = 1 end
+						local totalCost = packs * price
+						costByCur[cName] = (costByCur[cName] or 0) + totalCost
+						local d = ItemDefs and ItemDefs.get and ItemDefs.get(off.itemId)
+						local iName = (d and d.displayName) or off.itemId
+						table.insert(lines, string.format("• %s x%d = %d %s%s", iName, packs * pack, totalCost, cName, bal < totalCost and " (Short!)" or ""))
+					end
+				end
+			end
+		end
+	end
+	if #lines == 0 then return header .. "\nNo matching offers." end
+	local totParts = {}
+	for cn, cv in pairs(costByCur) do table.insert(totParts, string.format("%d %s", cv, cn)) end
+	table.sort(totParts)
+	return header .. "\nTotal Cost: " .. table.concat(totParts, " + ") .. "\n" .. table.concat(lines, "\n")
+end
+
 local function runAutoBuyMerchants(statusLabel, manual)
 	if not MerchantCatalog or not MerchantCatalog.getAll then return 0 end
 	local buyRemote = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("PurchaseMerchantOffer")
 	local snap = getDataSnapshot()
 	if not buyRemote or not snap then return 0 end
-	local hasM, hasI = next(state.selectedMerchants) ~= nil, next(state.selectedMerchantItems) ~= nil
-	if not hasM and not manual then return 0 end
+	local activeSet = getActiveMerchantSet()
+	local hasM, hasI = false, next(state.selectedMerchantItems) ~= nil
+	for mId, on in pairs(state.selectedMerchants) do
+		if on and activeSet[mId] then hasM = true break end
+	end
+	if not hasM then
+		if manual and statusLabel then statusLabel.Text = "  Merchants: Select a merchant first" end
+		return 0
+	end
 
 	local bought, now = 0, workspace:GetServerTimeNow()
 	local weekNum = (QuestsConfig and QuestsConfig.dailyWeekOf) and QuestsConfig.dailyWeekOf(now) or 0
 	for mId, m in pairs(MerchantCatalog.getAll()) do
-		if (not hasM or state.selectedMerchants[mId]) and MerchantCatalog.isOpen(m, now) then
+		if activeSet[mId] and state.selectedMerchants[mId] and MerchantCatalog.isOpen(m, now) then
 			local bal = (snap.Items and snap.Items[m.currencyId]) or 0
 			for idx, off in ipairs(m.offers or {}) do
 				if (not hasI or state.selectedMerchantItems[off.itemId]) and MerchantCatalog.isOfferUnlocked(off, snap.ClearedBosses or {}) then
-					local pack = (MerchantCatalog.getPackSize and MerchantCatalog.getPackSize(off)) or (off.packSize or 1)
-					local wRec = snap.MerchantWeeklyBuys and MerchantCatalog.weeklyKey and snap.MerchantWeeklyBuys[MerchantCatalog.weeklyKey(mId, off.itemId)]
-					local maxQty = (MerchantCatalog.weeklyLeft and MerchantCatalog.weeklyLeft(off, wRec, weekNum)) or 999
+					local cap, pack = getOfferPurchaseCap(mId, off, snap, weekNum)
+					local reqQty = math.clamp(math.floor(tonumber(state.merchantItemQtys and state.merchantItemQtys[off.itemId]) or 0), 0, math.max(cap, 1))
 					local price = (MerchantCatalog.getTotalPrice and MerchantCatalog.getTotalPrice(off, pack)) or (off.price or 999999)
-					if price > 0 and bal >= price and maxQty >= pack then
-						local packs = math.min(math.floor(bal / price), math.floor(maxQty / pack))
+					if price > 0 and bal >= price and cap >= pack then
+						local maxPacks = math.min(math.floor(bal / price), math.floor(cap / pack))
+						local packs = (reqQty > 0) and math.min(maxPacks, math.floor(reqQty / pack)) or maxPacks
 						local qty = packs * pack
 						if qty > 0 then
 							local ok, res = pcall(function() return buyRemote:InvokeServer(mId, idx, qty) end)
@@ -1775,6 +1879,49 @@ local function findLiveOverworldCampBoss(wn, candidates)
 	return nil, nil
 end
 
+function state.getHighestGemCampTarget(originPos, wn, candidates, hasEnemyFilter)
+	local maxR = tonumber(state.maxRange) or 0
+	local bestM, bestScore, bestDist = nil, -1, math.huge
+	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+		if m:GetAttribute("CampStanding") ~= false and (wn == "All" or isModelInWorld(m, wn)) then
+			local mPos = findInstancePosition(m)
+			if mPos then
+				local tier = m:GetAttribute("PackVariant")
+				if not tier and OverworldMode and OverworldMode.getMarkerArchetype then
+					local okT, tVal = pcall(OverworldMode.getMarkerArchetype, m)
+					if okT and type(tVal) == "string" then tier = tVal end
+				end
+				tier = tostring(tier or "medium"):lower()
+				local perKill = (tier == "elite" and 1.2) or (tier == "weak" and 0.8) or 1.0
+				if OverworldMode and OverworldMode.killGems then
+					local okG, gVal = pcall(OverworldMode.killGems, wn, tier)
+					if okG and type(gVal) == "number" and gVal > 0 then perKill = gVal end
+				end
+				local cnt, nearM, nearD = 0, nil, math.huge
+				for _, child in ipairs(candidates) do
+					if not hasEnemyFilter or state.selectedEnemies[child.Name] then
+						local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
+						if tH and (tH.Position - mPos).Magnitude <= 38 then
+							local d = (tH.Position - originPos).Magnitude
+							if maxR == 0 or d <= maxR then
+								cnt = cnt + 1
+								if d < nearD then nearD = d nearM = child end
+							end
+						end
+					end
+				end
+				if cnt > 0 and nearM then
+					local score = perKill * cnt
+					if score > bestScore or (score == bestScore and nearD < bestDist) then
+						bestScore, bestDist, bestM = score, nearD, nearM
+					end
+				end
+			end
+		end
+	end
+	return bestM, bestDist
+end
+
 local function getBestTarget(originPos, overrideKeywords, allowFallback)
 	local maxR, wn = state.maxRange, resolveWorldName(state.farmWorld)
 	local _, qKws = parseQuestObjectives()
@@ -1823,6 +1970,10 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 		end
 	end
 	if useQ and bQM then return bQM, bQD, true, nil end
+	if state.prioritizeGemCamps and not overrideKeywords then
+		local gemM, gemD = state.getHighestGemCampTarget(originPos, wn, candidates, hasEnemyFilter)
+		if gemM then return gemM, gemD, false, nil end
+	end
 	if allowFallback == false then return nil, math.huge, false, nil end
 	if not bSM and maxR > 0 then
 		for _, child in ipairs(candidates) do
@@ -3692,7 +3843,8 @@ do
 	createToggleRow(farmR, "Auto World Travel", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.autoWorldTravel, THEME.green, function(v) state.autoWorldTravel=v end)
 	createToggleRow(farmR, "Retreat on Stop", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.autoRetreatOnStop, THEME.green, function(v) state.autoRetreatOnStop=v end)
 	createToggleRow(farmR, "Pior Spirit User", UDim2.fromOffset(8,152), UDim2.new(1,-16,0,30), state.prioritizeOverworldBoss, THEME.amber, function(v) state.prioritizeOverworldBoss=v end)
-	createToggleRow(farmR, "Server Hop (Spirit User)", UDim2.fromOffset(8,188), UDim2.new(1,-16,0,30), state.hopForMiniBoss, THEME.purple, function(v) state.hopForMiniBoss=v end)
+	createToggleRow(farmR, "Prior Highest-Gem Camps", UDim2.fromOffset(8,188), UDim2.new(1,-16,0,30), state.prioritizeGemCamps, THEME.green, function(v) state.prioritizeGemCamps=v end)
+	createToggleRow(farmR, "Server Hop (Spirit User)", UDim2.fromOffset(8,224), UDim2.new(1,-16,0,30), state.hopForMiniBoss, THEME.purple, function(v) state.hopForMiniBoss=v end)
 
 	local bL, bR = createCard(fBossV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(fBossV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createStateButton(bL, "Auto Overworld Boss", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoBoss", function(on) if not on then cancelActiveTween() retreatUnits() statusBadge.Text="  Idle" end end)
@@ -3739,11 +3891,70 @@ do
 	createPrimaryButton(wL, "Instant Teleport Now", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,32), THEME.accent, function() task.spawn(executeTeleport, selTp, statusBadge) end)
 	uiRefs.worldInfoLbl = mkLbl(wL, UDim2.fromOffset(10,126), UDim2.new(1,-20,0,90), "World: -\nMode: -", Color3.fromRGB(147,197,253), 11, true)
 
-	createToggleRow(wR, "Auto Buy Merchants", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.autoBuyMerchants, THEME.green, function(v) state.autoBuyMerchants=v end)
-	createDropdown({ parent=wR, title="Merchants", pos=UDim2.fromOffset(8,48), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.selectedMerchants, getItems=function() return CHOICES.MERCHANT_CURRENCY end, getDisplayText=function() local c=0 for _,v in pairs(state.selectedMerchants) do if v then c=c+1 end end return c==0 and "None" or (c.." merchant(s)") end })
-	createDropdown({ parent=wR, title="Offer Items", pos=UDim2.fromOffset(8,82), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.selectedMerchantItems, getItems=getMerchantItemChoices, getDisplayText=function() local c=0 for _ in pairs(state.selectedMerchantItems) do c=c+1 end return c==0 and "All Unlocked" or (c.." item(s)") end })
-	createPrimaryButton(wR, "Buy Affordable Offers Now", UDim2.fromOffset(8,118), UDim2.new(1,-16,0,30), THEME.green, function() task.spawn(runAutoBuyMerchants, statusBadge, true) end)
-	uiRefs.merchBalanceLbl = mkLbl(wR, UDim2.fromOffset(10,156), UDim2.new(1,-20,0,72), "Gold: 0 | Medals: 0\nShards: 0 | Defense: 0", THEME.muted, 11, true)
+	createToggleRow(wR, "Auto Buy Merchants", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,28), state.autoBuyMerchants, THEME.green, function(v) state.autoBuyMerchants=v end)
+	uiRefs.merchDrop = createDropdown({
+		parent=wR, title="Merchants", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=true,
+		getItems=function() return CHOICES.MERCHANT_CURRENCY end,
+		isSelected=function(v) return state.selectedMerchants[v]==true end,
+		onToggle=function(v) state.selectedMerchants[v]=not(state.selectedMerchants[v]==true) state.pruneMerchantItemsForSelected() if uiRefs.rebuildMerchantOffersUI then uiRefs.rebuildMerchantOffersUI() end if uiRefs.merchBalanceLbl then uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary() end end,
+		onSelectAll=function(items) for _,it in ipairs(items) do state.selectedMerchants[it.value]=true end state.pruneMerchantItemsForSelected() if uiRefs.rebuildMerchantOffersUI then uiRefs.rebuildMerchantOffersUI() end if uiRefs.merchBalanceLbl then uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary() end end,
+		onClear=function() for _,c in ipairs(CHOICES.MERCHANT_CURRENCY) do state.selectedMerchants[c.value]=false end state.pruneMerchantItemsForSelected() if uiRefs.rebuildMerchantOffersUI then uiRefs.rebuildMerchantOffersUI() end if uiRefs.merchBalanceLbl then uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary() end end,
+		getDisplayText=function() local c=0 for _,it in ipairs(CHOICES.MERCHANT_CURRENCY) do if state.selectedMerchants[it.value] then c=c+1 end end return c==0 and "None" or (c.." merchant(s)") end,
+	})
+	local merchOfferScroll = Instance.new("ScrollingFrame", wR)
+	merchOfferScroll.Position, merchOfferScroll.Size, merchOfferScroll.BackgroundColor3, merchOfferScroll.BackgroundTransparency, merchOfferScroll.BorderSizePixel, merchOfferScroll.ScrollBarThickness, merchOfferScroll.CanvasSize = UDim2.fromOffset(8,72), UDim2.new(1,-16,0,124), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(merchOfferScroll, 7) addStroke(merchOfferScroll, THEME.border, 0.90)
+	uiRefs.rebuildMerchantOffersUI = function()
+		for _, c in ipairs(merchOfferScroll:GetChildren()) do if c:IsA("Frame") or c:IsA("TextLabel") then c:Destroy() end end
+		local items = getMerchantItemChoices()
+		if #items == 0 then
+			mkLbl(merchOfferScroll, UDim2.fromOffset(8,8), UDim2.new(1,-16,0,24), "Select a Merchant above to view & set Qty.", THEME.muted, 11, false)
+			merchOfferScroll.CanvasSize = UDim2.fromOffset(0, 36)
+			return
+		end
+		if type(state.merchantItemQtys) ~= "table" then state.merchantItemQtys = {} end
+		local rowH = 26
+		for idx, it in ipairs(items) do
+			local itemId = it.value
+			local on = state.selectedMerchantItems[itemId] == true
+			local row = Instance.new("Frame", merchOfferScroll)
+			row.Position, row.Size, row.BackgroundColor3, row.BackgroundTransparency, row.BorderSizePixel = UDim2.fromOffset(4, (idx-1)*(rowH+3)+4), UDim2.new(1,-12,0,rowH), THEME.control, on and 0.1 or 0.45, 0 addCorner(row, 5)
+			local enBtn = createPrimaryButton(row, on and "ON" or "OFF", UDim2.fromOffset(3,3), UDim2.fromOffset(30,20), on and THEME.green or THEME.card, function()
+				state.selectedMerchantItems[itemId] = (not on) or nil
+				saveConfig()
+				uiRefs.rebuildMerchantOffersUI()
+				if uiRefs.merchBalanceLbl then uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary() end
+			end)
+			enBtn.TextSize = 9
+			local lbl = mkLbl(row, UDim2.fromOffset(37,0), UDim2.new(1,-90,1,0), it.label, on and THEME.text or THEME.muted, 10, false, Enum.Font.GothamSemibold)
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			local maxLim = tonumber(it.maxQty) or 99
+			local curVal = math.clamp(math.floor(tonumber(state.merchantItemQtys[itemId]) or 0), 0, maxLim)
+			state.merchantItemQtys[itemId] = curVal
+			local qBox = Instance.new("TextBox", row)
+			qBox.Position, qBox.Size, qBox.BackgroundColor3, qBox.BackgroundTransparency, qBox.TextColor3 = UDim2.new(1,-49,0,3), UDim2.fromOffset(45,20), THEME.bg, 0.25, THEME.text
+			qBox.PlaceholderText, qBox.PlaceholderColor3, qBox.Text, qBox.Font, qBox.TextSize = "0=Max", THEME.muted, tostring(curVal), Enum.Font.Code, 10
+			qBox.ClearTextOnFocus = false addCorner(qBox, 4) addStroke(qBox, THEME.border, 0.85)
+			qBox:GetPropertyChangedSignal("Text"):Connect(function()
+				local clean = qBox.Text:gsub("%D", "")
+				if clean ~= "" then
+					local num = tonumber(clean)
+					if num and num > maxLim then clean = tostring(maxLim) end
+				end
+				if qBox.Text ~= clean then qBox.Text = clean end
+			end)
+			qBox.FocusLost:Connect(function()
+				local n = math.clamp(math.floor(tonumber(qBox.Text) or 0), 0, maxLim)
+				state.merchantItemQtys[itemId] = n
+				qBox.Text = tostring(n)
+				saveConfig()
+				if uiRefs.merchBalanceLbl then uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary() end
+			end)
+		end
+		merchOfferScroll.CanvasSize = UDim2.fromOffset(0, #items * (rowH + 3) + 8)
+	end
+	uiRefs.rebuildMerchantOffersUI()
+	createPrimaryButton(wR, "Buy Selected Offers Now", UDim2.fromOffset(8,200), UDim2.new(1,-16,0,28), THEME.green, function() task.spawn(runAutoBuyMerchants, statusBadge, true) end)
+	uiRefs.merchBalanceLbl = mkLbl(wR, UDim2.fromOffset(10,234), UDim2.new(1,-20,0,130), "Gold: 0 | Medals: 0 | Tower: 0", THEME.muted, 11, true)
 end
 
 -- 4. REWARDS PAGE
@@ -4284,7 +4495,7 @@ local function updateLiveLabels()
 		local it = snap.Items or {}
 		local cnt = 0 for _ in pairs(snap.Champions or {}) do cnt = cnt + 1 end
 		uiRefs.summonGemsLbl.Text = string.format("Gems: %d | Units: %d", it.gems or 0, cnt)
-		uiRefs.merchBalanceLbl.Text = string.format("Gold: %d\nRaid Medals: %d\nComet Shards: %d\nDefense: %d | Tower: %d", it.gold or 0, it.raid_medal or 0, it.comet_shard or 0, it.defense_crystals or 0, it.tower_coin or 0)
+		uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary()
 	end
 	uiRefs.summonStartBtn.Text = "Fast Auto Summon: " .. (state.autoSummon and "ON" or "OFF")
 	uiRefs.summonStartBtn.BackgroundColor3 = state.autoSummon and THEME.green or THEME.red
