@@ -3070,6 +3070,7 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 				return true
 			end
 			state.raidWaitWarped = false
+			state.pendingPostRunReturn = true
 			if state.autoExecuteOnTeleport then queueTeleportReload() end
 			saveConfig()
 			if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
@@ -3091,10 +3092,14 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 			voteOverride = "lobby"
 		end
 	end
-	if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
+	local opt = voteOverride or state.afterMatchVote or "retry"
+	if opt == "lobby" and state.returnServerMode ~= "lobby" and state.autoReturnPostRun then
+		state.pendingPostRunReturn = true
+		saveConfig()
+		if returnToCustomServer(statusLabel) then return true end
+	end
 	if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 20 then return true end
 	state.matchVoteCastAt = os.clock()
-	local opt = voteOverride or state.afterMatchVote or "retry"
 	local vr = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("MatchResults_SetVote")
 	if vr then pcall(function() vr:FireServer(opt, true) end)
 	elseif ClientMatchResultsService and ClientMatchResultsService.SetVote then pcall(ClientMatchResultsService.SetVote, opt) end
@@ -3292,7 +3297,7 @@ end
 local function stepAutoRaidAndStage(statusLabel)
 	local gm = workspace:GetAttribute("GamemodeId") or "overworld"
 	if state.autoSkipCutscenes and (gm == "stage" or gm == "raid") then skipStageCutscenesStep() end
-	if gm == "raid" or gm == "stage" then
+	if gm == "stage" then
 		if not state.pendingPostRunReturn then state.pendingPostRunReturn = true saveConfig() end
 	end
 	if gm == "raid" and state.autoRaid then
@@ -4137,7 +4142,7 @@ do
 	do
 		local svL, svR = createCard(svV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(svV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 		createDropdown({ parent=svL, title="Return To", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,30), multi=false, stateKey="returnServerMode", getItems=function() return CHOICES.RETURN_SERVER_MODE end, getDisplayText=function() for _,c in ipairs(CHOICES.RETURN_SERVER_MODE) do if c.value==state.returnServerMode then return c.label end end return "Lobby (Normal)" end })
-		createToggleRow(svL, "Auto Return After Match", UDim2.fromOffset(8,46), UDim2.new(1,-16,0,30), state.autoReturnPostRun, THEME.green, function(v) state.autoReturnPostRun=v end)
+		createToggleRow(svL, "Join On Raid Cooldown", UDim2.fromOffset(8,46), UDim2.new(1,-16,0,30), state.autoReturnPostRun, THEME.green, function(v) state.autoReturnPostRun=v end)
 		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId state.savedServerIsPrivate=(game.PrivateServerId~="" or game.PrivateServerOwnerId~=0) state.customReturnFailed=false state.customReturnPending=false saveConfig() statusBadge.Text="  Saved current server!" end)
 		createPrimaryButton(svL, "Return to Picked Server Now", UDim2.fromOffset(8,120), UDim2.new(1,-16,0,30), THEME.green, function() state.customReturnFailed=false state.customReturnPending=false state.lastReturnAttempt=0 if not returnToCustomServer(statusBadge) then statusBadge.Text="  No custom server saved" end end)
 		createPrimaryButton(svL, "Join Emptiest Server Now", UDim2.fromOffset(8,156), UDim2.new(1,-16,0,30), THEME.purple, function() task.spawn(function() local gmNow=workspace:GetAttribute("GamemodeId") or "overworld" local pid=(gmNow=="overworld") and game.PlaceId or (state.preRunPlaceId>0 and state.preRunPlaceId or state.savedServerPlaceId) if not teleportToEmptiestServer(pid, statusBadge, false) then statusBadge.Text="  No emptier public server found" end end) end)
