@@ -254,6 +254,7 @@ local state = {
 	smartCastEnabled = false,
 	shieldBreakSlots = { [1]=true,[2]=false,[3]=false,[4]=false,[5]=false,[6]=false,[7]=false,[8]=false,[9]=false,[10]=false },
 	shieldBrokenSlots = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=false,[8]=false,[9]=false,[10]=false },
+	smartBudgetCast = false, smartBudgetBasicHits = 2, pendingSkillDmg = nil,
 	questPriority = false, prioritizeOverworldBoss = true, hopForMiniBoss = false, lastServerHop = 0, scriptLoadedAt = os.clock(), visitedHopServers = {}, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
 	farmWorld = "Current", maxRange = 0, tweenSpeed = 90, offsetZ = 6, offsetY = 0, engageRange = 18,
 	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {},
@@ -310,7 +311,7 @@ local state = {
 -- Persistence & Auto-Execute on Teleport
 local CFG_FOLDER, CFG_PATH = "ACXStudio", "ACXStudio/config.json"
 local PERSIST_KEYS = {
-	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
+	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","smartBudgetCast","smartBudgetBasicHits","questPriority","prioritizeOverworldBoss","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
@@ -1691,6 +1692,20 @@ local function scanEnemyChoices()
 	return list
 end
 
+function state.updateSpiritUserRespawnFromMarkers()
+	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+		local campId = m:GetAttribute("CampId")
+		if campId == "spirit_user" or m:GetAttribute("BossRespawnAt") ~= nil then
+			if m:GetAttribute("CampStanding") == true then
+				state.spiritUserRespawnAt = nil
+			else
+				local ra = tonumber(m:GetAttribute("BossRespawnAt"))
+				if ra and ra > 0 then state.spiritUserRespawnAt = ra end
+			end
+		end
+	end
+end
+
 local function getLiveBossCampWorld()
 	local maps = workspace:FindFirstChild("Maps")
 	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
@@ -1878,11 +1893,162 @@ function state.getTargetShieldState()
 	return "none"
 end
 
+function state.getTeamCombatNumbers()
+	local sr = state._srMod or safeRequire(Shared and Shared:FindFirstChild("StatResolver"))
+	local ad = state._adMod or safeRequire(Shared and Shared:FindFirstChild("ActionDefs"))
+	state._srMod, state._adMod = sr, ad
+	local slotDmg, teamBasic = {}, 0
+	local snap = getDataSnapshot()
+	local eq = (snap and snap.EquippedChampions) or {}
+	local champs = (snap and snap.Champions) or {}
+	for slot = 1, 10 do
+		slotDmg[slot] = 0
+		local uid = eq[slot]
+		local ch = uid and champs[uid]
+		if ch and ch.id and sr and sr.resolve and CharacterDefs and CharacterDefs.get then
+			local okR, st = pcall(sr.resolve, ch.id, ch)
+			local okD, def = pcall(CharacterDefs.get, ch.id)
+			if okR and type(st) == "table" and sr.resolveBasicPower then
+				local okB, bDmg = pcall(sr.resolveBasicPower, st, 1)
+				if okB and type(bDmg) == "number" then teamBasic = teamBasic + bDmg end
+			end
+			if okR and type(st) == "table" and okD and type(def) == "table" and def.actions and ad and ad.get and sr.resolveAbilityPower then
+				local actId = def.actions[2] or def.actions[1]
+				local okA, act = pcall(ad.get, actId)
+				if okA and type(act) == "table" and act.targetEffects then
+					local mult = 0
+					for _, eff in ipairs(act.targetEffects) do
+						if eff.type == "damage" and type(eff.params) == "table" then
+							mult = mult + (tonumber(eff.params.multiplier) or 0)
+						end
+					end
+					if mult > 0 then
+						local okS, sDmg = pcall(sr.resolveAbilityPower, st, mult)
+						if okS and type(sDmg) == "number" then slotDmg[slot] = sDmg end
+					end
+				end
+			end
+		end
+	end
+	return slotDmg, teamBasic
+end
+
+function state.getPackRemainingHp()
+	local hostiles, _, packByModel = scanEcsUnits()
+	local anchor = state.currentTarget
+	if not (anchor and hostiles[anchor]) then
+		local _, _, hrp = getCharacterParts()
+		local bestD = 65
+		if hrp then
+			for m in pairs(hostiles) do
+				local mHrp = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart)
+				if mHrp then
+					local d = (mHrp.Position - hrp.Position).Magnitude
+					if d < bestD then bestD = d anchor = m end
+				end
+			end
+		end
+	end
+	if not anchor then return 0, nil end
+	local aHrp = anchor:FindFirstChild("HumanoidRootPart") or anchor.PrimaryPart
+	local aPos = aHrp and aHrp.Position
+	local aPack = packByModel[anchor]
+	local totalHp = 0
+	for m, ent in pairs(hostiles) do
+		local samePack = (aPack ~= nil and packByModel[m] == aPack)
+		if not samePack and aPos then
+			local mHrp = m and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart)
+			if mHrp and (mHrp.Position - aPos).Magnitude <= 40 then samePack = true end
+		end
+		if m == anchor or samePack then
+			local hp = nil
+			if ECS.world and ECS.Components and ECS.Components.CurrentHealth then
+				local okH, v = pcall(function() return ECS.world:get(ent, ECS.Components.CurrentHealth) end)
+				if okH and type(v) == "number" then hp = v end
+			end
+			if not hp then
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				if hum then hp = hum.Health end
+			end
+			if hp and hp > 0 then totalHp = totalHp + hp end
+		end
+	end
+	if state.pendingSkillDmg and state.pendingSkillDmg.target == anchor and os.clock() < (state.pendingSkillDmg.expiresAt or 0) then
+		totalHp = math.max(0, totalHp - (state.pendingSkillDmg.dmg or 0))
+	end
+	return totalHp, anchor
+end
+
+function state.selectOptimalSkillSlots(slotTable)
+	local totalHp, anchor = state.getPackRemainingHp()
+	if totalHp <= 0 or not anchor then return {} end
+	local slotDmg, teamBasic = state.getTeamCombatNumbers()
+	local crs = state._crsMod or safeRequire(ClientServices and ClientServices:FindFirstChild("ClientRosterService"))
+	local fu = state._fuMod or safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
+	state._crsMod, state._fuMod = crs, fu
+	local roster = (crs and crs.ActiveRoster and fu and fu.peek) and fu.peek(crs.ActiveRoster) or nil
+	local ready = {}
+	for slot = 1, 10 do
+		if slotTable[slot] and (slotDmg[slot] or 0) > 0 then
+			local isRdy = true
+			local uid = roster and roster[slot]
+			if ClientChampionAbilityService and ClientChampionAbilityService.IsReady and type(uid) == "string" then
+				local okR, r = pcall(ClientChampionAbilityService.IsReady, uid)
+				if okR then isRdy = (r == true) end
+			end
+			if isRdy then table.insert(ready, { slot = slot, dmg = slotDmg[slot] }) end
+		end
+	end
+	if #ready == 0 then return {} end
+	local needed = math.max(0, totalHp - teamBasic * (tonumber(state.smartBudgetBasicHits) or 2))
+	if needed <= 0 then return {} end
+	local totalReadyDmg = 0
+	for _, it in ipairs(ready) do totalReadyDmg = totalReadyDmg + it.dmg end
+	local chosen = {}
+	if totalReadyDmg <= needed then
+		for _, it in ipairs(ready) do chosen[it.slot] = true end
+		state.pendingSkillDmg = { target = anchor, dmg = totalReadyDmg, expiresAt = os.clock() + 2.6 }
+		return chosen
+	end
+	local bestCount, bestOver, bestMask = #ready + 1, math.huge, 0
+	local n = #ready
+	local limit = bit32.lshift(1, n) - 1
+	for mask = 1, limit do
+		local cnt, sum = 0, 0
+		for j = 1, n do
+			if bit32.band(mask, bit32.lshift(1, j - 1)) ~= 0 then
+				cnt = cnt + 1
+				sum = sum + ready[j].dmg
+			end
+		end
+		if sum >= needed then
+			local over = sum - needed
+			if cnt < bestCount or (cnt == bestCount and over < bestOver) then
+				bestCount, bestOver, bestMask = cnt, over, mask
+			end
+		end
+	end
+	local pickedDmg = 0
+	for j = 1, n do
+		if bit32.band(bestMask, bit32.lshift(1, j - 1)) ~= 0 then
+			chosen[ready[j].slot] = true
+			pickedDmg = pickedDmg + ready[j].dmg
+		end
+	end
+	if pickedDmg > 0 then
+		state.pendingSkillDmg = { target = anchor, dmg = pickedDmg, expiresAt = os.clock() + 2.6 }
+	end
+	return chosen
+end
+
 local function useChampionAbilities()
-	local slotTable = state.abilitySlots
+	local slotTable, shState = state.abilitySlots, "none"
 	if state.smartCastEnabled then
-		local shState = state.getTargetShieldState()
+		shState = state.getTargetShieldState()
 		slotTable = (shState == "shielded") and state.shieldBreakSlots or state.shieldBrokenSlots
+	end
+	if state.smartBudgetCast and shState ~= "shielded" then
+		slotTable = state.selectOptimalSkillSlots(slotTable)
 	end
 	for slot = 1, 10 do
 		if slotTable[slot] then
@@ -3737,7 +3903,9 @@ do
 		getDisplayText=function() local t={} for i=1,10 do if state.abilitySlots[i] then table.insert(t,tostring(i)) end end return #t==0 and "None" or (#t==10 and "All (1-10)" or table.concat(t,",")) end,
 	})
 	createDropdown({ parent=scL, title="Cast Delay", pos=UDim2.fromOffset(8,82), size=UDim2.new(1,-16,0,28), multi=false, stateKey="abilityInterval", getItems=function() return CHOICES.ABILITY_INTERVAL end, getDisplayText=function() return string.format("%.2fs", state.abilityInterval) end })
-	mkLbl(scL, UDim2.fromOffset(10,118), UDim2.new(1,-20,1,-126), "Normal mode casts the selected Ability Slots at Cast Delay intervals across Farm, Boss, Raid, Stage & Tower.", Color3.fromRGB(147,197,253), 11, true)
+	createToggleRow(scL, "Minimal Cast (Save Skills)", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.smartBudgetCast, THEME.purple, function(v) state.smartBudgetCast=v end)
+	createDropdown({ parent=scL, title="Basic Finish", pos=UDim2.fromOffset(8,152), size=UDim2.new(1,-16,0,28), multi=false, stateKey="smartBudgetBasicHits", getItems=function() return { {label="0 Hits (Pure Skill)",value=0},{label="1 Hit",value=1},{label="2 Hits (Recommended)",value=2},{label="3 Hits",value=3},{label="4 Hits",value=4} } end, getDisplayText=function() return tostring(state.smartBudgetBasicHits or 2).." Hits" end })
+	mkLbl(scL, UDim2.fromOffset(10,186), UDim2.new(1,-20,1,-192), "Minimal Cast reads mob pack HP & each hero's exact skill/basic damage to cast the fewest skills needed.", Color3.fromRGB(147,197,253), 11, true)
 
 	createToggleRow(scR, "Smart Cast (Shield Mode)", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.smartCastEnabled, THEME.amber, function(v) state.smartCastEnabled=v end)
 	uiRefs.shieldBreakDropdown = createDropdown({
@@ -3978,7 +4146,7 @@ do
 	mkLbl(whL, UDim2.fromOffset(10,180), UDim2.new(1,-20,1,-186), "Sends a 5m status report + instant Raid Drops embeds with items earned per raid.", THEME.muted, 11, true)
 	uiRefs.webhookStatusLbl = mkLbl(whR, UDim2.fromOffset(12,12), UDim2.new(1,-24,1,-24), "Webhook: OFF\nNext Send: -\nLast Status: Ready", Color3.fromRGB(147,197,253), 12, true, Enum.Font.GothamSemibold)
 
-	local function fmtDropSummary(tbl)
+	function state._fmtDropSummary(tbl)
 		if type(tbl) ~= "table" then return "None" end
 		local lines = {}
 		for k, v in pairs(tbl) do
@@ -3988,7 +4156,7 @@ do
 		return #lines > 0 and table.concat(lines, "\n") or "None"
 	end
 
-	local function postDiscordEmbed(title, color, fields, statusMsgOk, isStatusReport)
+	function state._postDiscordEmbed(title, color, fields, statusMsgOk, isStatusReport)
 		if state.webhookSending then return false end
 		local url = tostring(state.webhookUrl or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		if not url:match("^https?://") then
@@ -4039,9 +4207,9 @@ do
 		local fields = {
 			{ name = "Player", value = tostring(LocalPlayer.Name), inline = true },
 			{ name = "Raid / Outcome", value = string.format("%s (Tier %s • %s)", raidTxt, tostring(state.raidTier or 1), tostring(outcome or "Cleared")), inline = true },
-			{ name = "Items Dropped", value = fmtDropSummary(runDrops), inline = false },
+			{ name = "Items Dropped", value = state._fmtDropSummary(runDrops), inline = false },
 		}
-		return postDiscordEmbed("Anime Champions X — Raid Drops", 3066993, fields, "  Raid drops webhook sent!", false)
+		return state._postDiscordEmbed("Anime Champions X — Raid Drops", 3066993, fields, "  Raid drops webhook sent!", false)
 	end
 
 	function state.sendDiscordWebhook(isTest)
@@ -4058,9 +4226,9 @@ do
 			{ name = "Trait Tokens", value = fmtCommas(it.trait_tokens or 0), inline = true },
 			{ name = "AFK Time", value = tStr, inline = true },
 			{ name = "AFK Farmed", value = string.format("+%s Gems | +%s Gold | +%s Medals", fmtCommas(state.afkEarnedGems), fmtCommas(state.afkEarnedGold), fmtCommas(state.afkEarnedMedals)), inline = false },
-			{ name = "Raid Drops (Session)", value = fmtDropSummary(state.raidSessionDrops), inline = false },
+			{ name = "Raid Drops (Session)", value = state._fmtDropSummary(state.raidSessionDrops), inline = false },
 		}
-		return postDiscordEmbed(
+		return state._postDiscordEmbed(
 			isTest and "Anime Champions X — Webhook Test" or "Anime Champions X — 5m Status Report",
 			693759,
 			fields,
@@ -4252,7 +4420,29 @@ function state.mainStep()
 							ensureWorldTravel(activeQWorld, statusBadge)
 							wn = activeQWorld
 						elseif (state.prioritizeOverworldBoss or state.hopForMiniBoss) and state.autoFarm and not state.fullAutoQuest then
+							state.updateSpiritUserRespawnFromMarkers()
 							local bossWorld = getLiveBossCampWorld()
+							if (not bossWorld) and state.huntingMiniBossWorld and state.lastMiniBossTarget then
+								local huntW = state.huntingMiniBossWorld
+								statusBadge.Text = "  Spirit User killed! Claiming chest..."
+								task.wait(0.9)
+								openEligibleChests(huntW, state.openKeyChests, statusBadge)
+								state.updateSpiritUserRespawnFromMarkers()
+								if not state.spiritUserRespawnAt then state.spiritUserRespawnAt = os.time() + 120 end
+								state.huntingMiniBossWorld = nil
+								state.lastMiniBossTarget = nil
+							end
+							if (not bossWorld) and state.prioritizeOverworldBoss and state.autoWorldTravel and wn ~= "city" and (not state.spiritUserRespawnAt or os.time() >= state.spiritUserRespawnAt) and (os.clock() - (state.lastSpiritCheckAt or 0)) >= 15 then
+								state.lastSpiritCheckAt = os.clock()
+								statusBadge.Text = "  Checking Spirit User in Curse City..."
+								ensureWorldTravel("city", statusBadge)
+								task.wait(0.6)
+								state.updateSpiritUserRespawnFromMarkers()
+								bossWorld = getLiveBossCampWorld()
+								if not bossWorld and not state.spiritUserRespawnAt then
+									state.spiritUserRespawnAt = os.time() + 120
+								end
+							end
 							if bossWorld then
 								state.huntingMiniBossWorld = bossWorld
 								wn = bossWorld
