@@ -303,7 +303,8 @@ local state = {
 	afkEarnedGems = 0, afkEarnedGold = 0, afkEarnedMedals = 0,
 	afkLastGems = nil, afkLastGold = nil, afkLastMedals = nil,
 	afkLastTickAt = 0, afkLastSaveAt = 0, afkHiddenGuis = {},
-	webhookEnabled = false, webhookUrl = "", webhookInterval = 300, lastWebhookUnix = 0, webhookSending = false, webhookLastStatus = "Ready",
+	webhookEnabled = false, webhookRaidDrops = true, webhookUrl = "", webhookInterval = 300, lastWebhookUnix = 0, webhookSending = false, webhookLastStatus = "Ready",
+	raidRunDrops = {}, raidSessionDrops = {},
 }
 
 -- Persistence & Auto-Execute on Teleport
@@ -321,7 +322,7 @@ local PERSIST_KEYS = {
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","savedServerIsPrivate","preRunPlaceId","preRunJobId","preRunIsPrivate","pendingPostRunReturn",
-	"autoReturnPostRun","autoExecuteOnTeleport","afkBlackScreen","afkSessionSeconds","afkEarnedGems","afkEarnedGold","afkEarnedMedals","afkLastGems","afkLastGold","afkLastMedals","webhookEnabled","webhookUrl","lastWebhookUnix",
+	"autoReturnPostRun","autoExecuteOnTeleport","afkBlackScreen","afkSessionSeconds","afkEarnedGems","afkEarnedGold","afkEarnedMedals","afkLastGems","afkLastGold","afkLastMedals","webhookEnabled","webhookRaidDrops","webhookUrl","lastWebhookUnix",
 }
 
 local function saveConfig()
@@ -1142,6 +1143,37 @@ end
 -- Network Listeners
 do
 	local net = ReplicatedStorage:FindFirstChild("Network")
+	local ItemDefsMod = safeRequire(Shared and Shared:FindFirstChild("ItemDefs"))
+	local function resolveItemName(rawId)
+		local idStr = tostring(rawId or "Item")
+		if ItemDefsMod then
+			local okD, def = pcall(function()
+				if ItemDefsMod.get then return ItemDefsMod.get(idStr) end
+				return ItemDefsMod[idStr]
+			end)
+			if okD and type(def) == "table" and (def.displayName or def.name) then
+				return tostring(def.displayName or def.name)
+			end
+		end
+		return idStr
+	end
+	local function recordRaidItem(rawId, amount)
+		local qty = tonumber(amount) or 1
+		if qty <= 0 then return end
+		local name = resolveItemName(rawId)
+		state.raidRunDrops[name] = (state.raidRunDrops[name] or 0) + qty
+		state.raidSessionDrops[name] = (state.raidSessionDrops[name] or 0) + qty
+	end
+	local function collectDropsFromTable(tbl)
+		if type(tbl) ~= "table" then return end
+		for k, v in pairs(tbl) do
+			if type(v) == "number" then
+				recordRaidItem(k, v)
+			elseif type(v) == "table" then
+				recordRaidItem(v.itemId or v.id or v.name or v.resourceId or k, v.amount or v.count or v.qty or v.quantity or 1)
+			end
+		end
+	end
 	if net then
 		local cd = net:FindFirstChild("OverworldBoss_ChestCooldown")
 		if cd and cd:IsA("RemoteEvent") then
@@ -1150,13 +1182,47 @@ do
 				if secs and secs > 0 then state.bossCooldownEnd = (secs > 1000000000) and (os.clock() + math.max(0, secs - os.time())) or (os.clock() + secs) end
 			end))
 		end
+		local aw = net:FindFirstChild("AwardDrops")
+		if aw and aw:IsA("RemoteEvent") then
+			table.insert(state.connections, aw.OnClientEvent:Connect(function(p)
+				if (workspace:GetAttribute("GamemodeId") or "") ~= "raid" then return end
+				if type(p) == "table" then collectDropsFromTable(p)
+				elseif p ~= nil then recordRaidItem(p, 1) end
+			end))
+		end
+		local rs = net:FindFirstChild("ResourcesGet_Show")
+		if rs and rs:IsA("RemoteEvent") then
+			table.insert(state.connections, rs.OnClientEvent:Connect(function(a1, a2)
+				if (workspace:GetAttribute("GamemodeId") or "") ~= "raid" then return end
+				if type(a1) == "table" then collectDropsFromTable(a1)
+				elseif type(a1) == "string" then recordRaidItem(a1, tonumber(a2) or 1) end
+			end))
+		end
+		local mr = net:FindFirstChild("MatchResults_Snapshot")
+		if mr and mr:IsA("RemoteEvent") then
+			table.insert(state.connections, mr.OnClientEvent:Connect(function(snap)
+				if type(snap) ~= "table" then return end
+				local gm = workspace:GetAttribute("GamemodeId") or ""
+				if gm ~= "raid" and snap.mode ~= "raid" then return end
+				if type(snap.rewards) == "table" then collectDropsFromTable(snap.rewards) end
+				local hasAny = next(state.raidRunDrops) ~= nil
+				if hasAny and state.webhookRaidDrops and state.sendRaidDropsWebhook then
+					local copy = {}
+					for k, v in pairs(state.raidRunDrops) do copy[k] = v end
+					state.raidRunDrops = {}
+					task.spawn(function() state.sendRaidDropsWebhook(copy, snap.outcome) end)
+				else
+					state.raidRunDrops = {}
+				end
+			end))
+		end
 		local tr = net:FindFirstChild("Tower_Result")
 		if tr and tr:IsA("RemoteEvent") then
 			table.insert(state.connections, tr.OnClientEvent:Connect(function(res) state.pendingTowerResult = res end))
 		end
 		local rr = net:FindFirstChild("Gamemode_RunReset")
 		if rr and rr:IsA("RemoteEvent") then
-			table.insert(state.connections, rr.OnClientEvent:Connect(function() state.pendingTowerResult = nil end))
+			table.insert(state.connections, rr.OnClientEvent:Connect(function() state.pendingTowerResult = nil state.raidRunDrops = {} end))
 		end
 		local dr = net:FindFirstChild("Departure_Refused")
 		if dr and dr:IsA("RemoteEvent") then
@@ -3878,14 +3944,19 @@ do
 	end
 
 	local whL, whR = createCard(wV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(wV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
-	createToggleRow(whL, "Auto Send Webhook (5m)", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.webhookEnabled, THEME.green, function(v)
+	createToggleRow(whL, "Auto Send Webhook (5m)", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.webhookEnabled, THEME.green, function(v)
 		state.webhookEnabled = v
 		saveConfig()
 		statusBadge.Text = v and "  Webhook Auto-Send: ON" or "  Webhook Auto-Send: OFF"
 	end)
-	mkLbl(whL, UDim2.fromOffset(10,50), UDim2.new(1,-20,0,18), "Discord Webhook URL:", THEME.text, 11, false, Enum.Font.GothamBold)
+	createToggleRow(whL, "Report Raid Drops", UDim2.fromOffset(8,42), UDim2.new(1,-16,0,30), state.webhookRaidDrops, THEME.amber, function(v)
+		state.webhookRaidDrops = v
+		saveConfig()
+		statusBadge.Text = v and "  Raid Drops Webhook: ON" or "  Raid Drops Webhook: OFF"
+	end)
+	mkLbl(whL, UDim2.fromOffset(10,76), UDim2.new(1,-20,0,16), "Discord Webhook URL:", THEME.text, 11, false, Enum.Font.GothamBold)
 	local whBox = Instance.new("TextBox", whL)
-	whBox.Position, whBox.Size, whBox.BackgroundColor3, whBox.BackgroundTransparency, whBox.TextColor3 = UDim2.fromOffset(8,70), UDim2.new(1,-16,0,58), THEME.bg, 0.34, THEME.text
+	whBox.Position, whBox.Size, whBox.BackgroundColor3, whBox.BackgroundTransparency, whBox.TextColor3 = UDim2.fromOffset(8,94), UDim2.new(1,-16,0,46), THEME.bg, 0.34, THEME.text
 	whBox.PlaceholderText, whBox.PlaceholderColor3, whBox.Text, whBox.Font, whBox.TextSize = "https://discord.com/api/webhooks/...", THEME.muted, tostring(state.webhookUrl or ""), Enum.Font.Code, 10
 	whBox.MultiLine, whBox.ClearTextOnFocus, whBox.TextWrapped, whBox.TextXAlignment, whBox.TextYAlignment = true, false, true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
 	addCorner(whBox, 8) addStroke(whBox, THEME.border, 0.90)
@@ -3894,54 +3965,51 @@ do
 		whBox.Text = state.webhookUrl
 		saveConfig()
 	end)
-	createPrimaryButton(whL, "Save Webhook URL", UDim2.fromOffset(8,136), UDim2.new(0.5,-10,0,30), THEME.accent, function()
+	createPrimaryButton(whL, "Save Webhook URL", UDim2.fromOffset(8,146), UDim2.new(0.5,-10,0,28), THEME.accent, function()
 		state.webhookUrl = whBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
 		whBox.Text = state.webhookUrl
 		saveConfig()
 		statusBadge.Text = "  Webhook URL saved!"
 	end)
-	createPrimaryButton(whL, "Test Webhook Now", UDim2.new(0.5,2,0,136), UDim2.new(0.5,-10,0,30), THEME.green, function()
+	createPrimaryButton(whL, "Test Webhook Now", UDim2.new(0.5,2,0,146), UDim2.new(0.5,-10,0,28), THEME.green, function()
 		state.webhookUrl = whBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
 		task.spawn(function() state.sendDiscordWebhook(true) end)
 	end)
-	mkLbl(whL, UDim2.fromOffset(10,174), UDim2.new(1,-20,1,-182), "Sends an embed every 5 minutes with Player, World/Mode, Gems, Gold, Raid Medals, Trait Tokens & AFK Stats.", THEME.muted, 11, true)
+	mkLbl(whL, UDim2.fromOffset(10,180), UDim2.new(1,-20,1,-186), "Sends a 5m status report + instant Raid Drops embeds with items earned per raid.", THEME.muted, 11, true)
 	uiRefs.webhookStatusLbl = mkLbl(whR, UDim2.fromOffset(12,12), UDim2.new(1,-24,1,-24), "Webhook: OFF\nNext Send: -\nLast Status: Ready", Color3.fromRGB(147,197,253), 12, true, Enum.Font.GothamSemibold)
 
-	function state.sendDiscordWebhook(isTest)
+	local function fmtDropSummary(tbl)
+		if type(tbl) ~= "table" then return "None" end
+		local lines = {}
+		for k, v in pairs(tbl) do
+			table.insert(lines, string.format("• **%s**: +%s", tostring(k), fmtCommas(v)))
+		end
+		table.sort(lines)
+		return #lines > 0 and table.concat(lines, "\n") or "None"
+	end
+
+	local function postDiscordEmbed(title, color, fields, statusMsgOk, isStatusReport)
 		if state.webhookSending then return false end
 		local url = tostring(state.webhookUrl or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		if not url:match("^https?://") then
 			state.webhookLastStatus = "Invalid URL"
-			if isTest and state.restoreIdentity then state.restoreIdentity() statusBadge.Text = "  Webhook: Invalid URL" end
+			if statusMsgOk and state.restoreIdentity then state.restoreIdentity() statusBadge.Text = "  Webhook: Invalid URL" end
 			return false
 		end
 		local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
 		if type(reqFn) ~= "function" then
 			state.webhookLastStatus = "No HTTP request API"
-			if isTest and state.restoreIdentity then state.restoreIdentity() statusBadge.Text = "  Webhook: HTTP unsupported" end
+			if statusMsgOk and state.restoreIdentity then state.restoreIdentity() statusBadge.Text = "  Webhook: HTTP unsupported" end
 			return false
 		end
 		state.webhookSending = true
-		local snap = getDataSnapshot()
-		local it = (snap and snap.Items) or {}
-		local sec = math.floor(state.afkSessionSeconds or 0)
-		local tStr = string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
 		local payload = {
 			username = "Zck Hub | ACX",
 			embeds = {
 				{
-					title = isTest and "Anime Champions X — Webhook Test" or "Anime Champions X — 5m Status Report",
-					color = 693759,
-					fields = {
-						{ name = "Player", value = tostring(LocalPlayer.Name), inline = true },
-						{ name = "World / Mode", value = string.format("%s (%s)", tostring(LocalPlayer:GetAttribute("OverworldWorldId") or "-"), tostring(workspace:GetAttribute("GamemodeId") or "overworld")), inline = true },
-						{ name = "Gems", value = fmtCommas(it.gems or 0), inline = true },
-						{ name = "Gold", value = fmtCommas(it.gold or 0), inline = true },
-						{ name = "Raid Medals", value = fmtCommas(it.raid_medal or 0), inline = true },
-						{ name = "Trait Tokens", value = fmtCommas(it.trait_tokens or 0), inline = true },
-						{ name = "AFK Time", value = tStr, inline = true },
-						{ name = "AFK Farmed", value = string.format("+%s Gems | +%s Gold | +%s Medals", fmtCommas(state.afkEarnedGems), fmtCommas(state.afkEarnedGold), fmtCommas(state.afkEarnedMedals)), inline = false },
-					},
+					title = title,
+					color = color,
+					fields = fields,
 					footer = { text = os.date("Zck Hub • %Y-%m-%d %H:%M:%S") },
 				}
 			}
@@ -3955,16 +4023,50 @@ do
 		if state.restoreIdentity then state.restoreIdentity() end
 		local code = type(res) == "table" and tonumber(res.StatusCode or res.Status) or nil
 		if okReq and (code == nil or (code >= 200 and code < 300)) then
-			state.lastWebhookUnix = os.time()
+			if isStatusReport then state.lastWebhookUnix = os.time() end
 			state.webhookLastStatus = "Sent OK (" .. os.date("%H:%M:%S") .. ")"
 			saveConfig()
-			if statusBadge then pcall(function() statusBadge.Text = isTest and "  Webhook test sent!" or "  Webhook 5m report sent!" end) end
+			if statusBadge and statusMsgOk then pcall(function() statusBadge.Text = statusMsgOk end) end
 			return true
 		else
 			state.webhookLastStatus = "Error " .. tostring(code or res or "failed")
-			if isTest and statusBadge then pcall(function() statusBadge.Text = "  Webhook failed: " .. tostring(code or "err") end) end
 			return false
 		end
+	end
+
+	function state.sendRaidDropsWebhook(runDrops, outcome)
+		local raidTxt = tostring(state.raidBaseId or "Raid")
+		local fields = {
+			{ name = "Player", value = tostring(LocalPlayer.Name), inline = true },
+			{ name = "Raid / Outcome", value = string.format("%s (Tier %s • %s)", raidTxt, tostring(state.raidTier or 1), tostring(outcome or "Cleared")), inline = true },
+			{ name = "Items Dropped", value = fmtDropSummary(runDrops), inline = false },
+		}
+		return postDiscordEmbed("Anime Champions X — Raid Drops", 3066993, fields, "  Raid drops webhook sent!", false)
+	end
+
+	function state.sendDiscordWebhook(isTest)
+		local snap = getDataSnapshot()
+		local it = (snap and snap.Items) or {}
+		local sec = math.floor(state.afkSessionSeconds or 0)
+		local tStr = string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+		local fields = {
+			{ name = "Player", value = tostring(LocalPlayer.Name), inline = true },
+			{ name = "World / Mode", value = string.format("%s (%s)", tostring(LocalPlayer:GetAttribute("OverworldWorldId") or "-"), tostring(workspace:GetAttribute("GamemodeId") or "overworld")), inline = true },
+			{ name = "Gems", value = fmtCommas(it.gems or 0), inline = true },
+			{ name = "Gold", value = fmtCommas(it.gold or 0), inline = true },
+			{ name = "Raid Medals", value = fmtCommas(it.raid_medal or 0), inline = true },
+			{ name = "Trait Tokens", value = fmtCommas(it.trait_tokens or 0), inline = true },
+			{ name = "AFK Time", value = tStr, inline = true },
+			{ name = "AFK Farmed", value = string.format("+%s Gems | +%s Gold | +%s Medals", fmtCommas(state.afkEarnedGems), fmtCommas(state.afkEarnedGold), fmtCommas(state.afkEarnedMedals)), inline = false },
+			{ name = "Raid Drops (Session)", value = fmtDropSummary(state.raidSessionDrops), inline = false },
+		}
+		return postDiscordEmbed(
+			isTest and "Anime Champions X — Webhook Test" or "Anime Champions X — 5m Status Report",
+			693759,
+			fields,
+			isTest and "  Webhook test sent!" or "  Webhook 5m report sent!",
+			true
+		)
 	end
 end
 
