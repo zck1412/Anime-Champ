@@ -956,6 +956,10 @@ local function runOneSummon(statusLabel)
 			end
 		end
 	end
+	local beforeUids = {}
+	if sSnap and type(sSnap.Champions) == "table" then
+		for uid in pairs(sSnap.Champions) do beforeUids[uid] = true end
+	end
 	local boosterArg = (state.summonBooster ~= "none") and state.summonBooster or nil
 	if boosterArg and ((sSnap and sSnap.Items and sSnap.Items[boosterArg]) or 0) <= 0 then boosterArg = nil end
 	local ok, res = pcall(function()
@@ -963,16 +967,30 @@ local function runOneSummon(statusLabel)
 		return pullRemote:InvokeServer(state.summonBanner, pullCount)
 	end)
 	if not ok or type(res) ~= "table" then if statusLabel then statusLabel.Text = "  Summon failed" end return end
-	local pulls = res.champions or res.pulls or res.results or {}
+	local pulls = (#res > 0 and res) or res.champions or res.pulls or res.results or res.pulled or {}
 	local okPull = res.success or (type(pulls) == "table" and #pulls > 0)
 	if not okPull then if statusLabel then statusLabel.Text = "  Summon: " .. tostring(res.reason or res.error or "stopped") end state.autoSummon = false return end
 	if state.skipAnimation then dismissBannerCutsceneOverlay() end
 	local stopHit, pulled = nil, 0
-	for _, entry in ipairs(res.champions or res.pulls or res.results or {}) do
+	for _, entry in ipairs(pulls) do
 		pulled = pulled + 1
-		local cid = (type(entry) == "table" and entry.id) or entry
-		if cid and state.stopSummonTargets[cid] then stopHit = getChampionInfo(cid) end
+		local cid = type(entry) == "table" and (entry.id or (type(entry.championData) == "table" and entry.championData.id) or entry.championId or entry.characterId) or entry
+		if type(cid) == "string" and state.stopSummonTargets[cid] then
+			stopHit = getChampionInfo(cid)
+		end
 	end
+	if not stopHit and next(state.stopSummonTargets) ~= nil then
+		local afterSnap = getDataSnapshot()
+		if afterSnap and type(afterSnap.Champions) == "table" then
+			for uid, ch in pairs(afterSnap.Champions) do
+				if not beforeUids[uid] and type(ch) == "table" and type(ch.id) == "string" and state.stopSummonTargets[ch.id] then
+					stopHit = getChampionInfo(ch.id)
+					break
+				end
+			end
+		end
+	end
+	if stopHit then state.autoSummon = false saveConfig() end
 	if state.autoLockHigh then lockHighRarityAndShiny() end
 	if state.autoEquipBestBase then equipBestBaseStatsAction(statusLabel, true) end
 	if state.autoDismantle and next(state.dismantleRarities) ~= nil then dismantleByRarity(state.dismantleRarities, true, nil) end
