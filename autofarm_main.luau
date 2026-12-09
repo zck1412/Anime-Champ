@@ -159,7 +159,7 @@ local CHOICES = {
 	TP_CATEGORY = { {label="Worlds",value="Worlds"}, {label="Champion City Hub",value="Hub"}, {label="NPCs",value="NPCs"}, {label="Boss Gates",value="BossGates"}, {label="Banners",value="Banners"}, {label="Merchants",value="Merchants"}, {label="Machines",value="Machines"} },
 	MERCHANT_CURRENCY = { {label="Gold Merchant (Gold)",value="GoldMerchant"}, {label="Raid Merchant (Raid Medals)",value="RaidMerchant"}, {label="Tower Merchant (Tower Coins)",value="TowerMerchant"} },
 	TOWER_TYPE = { {label="Infinite Tower",value="infinite"}, {label="Elemental Tower",value="elemental"} },
-	STAT_GRADE = { {label="A or Better",value="A"}, {label="S or Better",value="S"}, {label="SS or Better",value="SS"}, {label="SSS Only",value="SSS"} },
+	STAT_GRADE = { {label="A or Better",value="A"}, {label="S or Better",value="S"}, {label="SS or Better (3*+)",value="SS"}, {label="SSS Only (3*+)",value="SSS"} },
 	STAT_NAMES = { {label="Strength",value="strength"}, {label="Spirit",value="spirit"}, {label="Vitality",value="vitality"} },
 	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
 	AFTER_MATCH_VOTE = { {label="Retry",value="retry"}, {label="Next",value="next"}, {label="Return to Lobby",value="lobby"} },
@@ -789,7 +789,7 @@ local function getChampionChoices()
 		local tStr = #tags > 0 and (" [" .. table.concat(tags, ",") .. "]") or ""
 		table.insert(out, { label = string.format("%s Lv.%d %d* (%s)%s [%s/%s]", nm, lvl, ch.stars or 0, rar, tStr, tostring(getChampTrait(ch, 1) or "-"), tostring(getChampTrait(ch, 2) or "-")), value = uid, level = lvl })
 	end
-	table.sort(out, function(a, b) return a.level ~= b.level and a.level > b.level or a.label < b.label end)
+	table.sort(out, function(a, b) if a.level ~= b.level then return a.level > b.level end return a.label < b.label end)
 	return out
 end
 
@@ -1006,8 +1006,8 @@ local function runTraitRerollStep(statusLabel)
 	local ch = snap and snap.Champions and snap.Champions[uid]
 	if not ch then if statusLabel then statusLabel.Text = "  Traits: Champion not found" end state.autoTraitReroll = false return end
 	local tokens = (snap.Items and snap.Items.trait_tokens) or 0
-	if tokens <= state.traitMinTokens or tokens < 1 then
-		if statusLabel then statusLabel.Text = string.format("  Traits: Reached reserve (%d left)", tokens) end state.autoTraitReroll = false return
+	if tokens < 1 then
+		if statusLabel then statusLabel.Text = "  Traits: Out of Trait Tokens" end state.autoTraitReroll = false return
 	end
 	local traits = ch.traits or {}
 	local function kept(s)
@@ -1066,6 +1066,11 @@ local function runStatRerollStep(statusLabel)
 		if statusLabel then statusLabel.Text = string.format("  Stats: Need %d Stat Lock(s)", #locksArr) end state.autoStatReroll = false return
 	end
 	local targetRk = STAT_GRADE_RANK[state.statTargetGrade] or 6
+	if (state.statTargetGrade == "SS" or state.statTargetGrade == "SSS") and (ch.stars or 0) < 3 then
+		state.autoStatReroll = false
+		if statusLabel then statusLabel.Text = "  Stats: Need 3*+ for SS/SSS!" end
+		return
+	end
 	local allMet, sr = true, ch.stat_rolls or {}
 	for _, sName in ipairs({ "strength", "spirit", "vitality" }) do
 		if not state.statLocks[sName] then
@@ -2250,7 +2255,7 @@ local function scanQuestNPCs(mapFilter)
 			end
 		end
 	end
-	table.sort(res, function(a, b) return a.mapName ~= b.mapName and a.mapName < b.mapName or a.displayName < b.displayName end)
+	table.sort(res, function(a, b) if a.mapName ~= b.mapName then return a.mapName < b.mapName end return a.displayName < b.displayName end)
 	return res
 end
 
@@ -3876,7 +3881,7 @@ local function createTab(name, order)
 end
 
 createTab("Farm",1) createTab("Quests",2) createTab("World",3) createTab("Rewards",4)
-createTab("Summon",5) createTab("Raids",6) createTab("Config",7)
+createTab("Summon",5) createTab("Units",6) createTab("Raids",7) createTab("Config",8)
 
 local function makeSubTabBtn(parent, holder, btnMap, viewMap, key, label, idx, total, activeK, cb)
 	local v = Instance.new("Frame") v.Position, v.Size, v.BackgroundTransparency, v.Visible, v.Parent = UDim2.fromOffset(0,32), UDim2.new(1,0,1,-32), 1, (key==activeK), holder viewMap[key] = v
@@ -4071,6 +4076,36 @@ do
 	createToggleRow(sR, "Auto-Dismantle Rarities", UDim2.fromOffset(8,86), UDim2.new(1,-16,0,32), state.autoDismantle, THEME.amber, function(v) state.autoDismantle=v end)
 	createDropdown({ parent=sR, title="Dismantle", pos=UDim2.fromOffset(8,126), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.dismantleRarities, getItems=getRarityChoices, getDisplayText=function() local t={} for k in pairs(state.dismantleRarities) do table.insert(t,k) end table.sort(t) return #t==0 and "None" or table.concat(t,", ") end })
 	createPrimaryButton(sR, "Pull Once Now", UDim2.fromOffset(8,164), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(runOneSummon, statusBadge) end)
+end
+
+-- 6. UNITS & ROLL TRAIT PAGE
+do
+	local uL = createCard(pages.Units, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true)
+	local uR = createCard(pages.Units, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
+	local function champLabelByUid(uid)
+		if not uid then return "Select Champion..." end
+		local snap = getDataSnapshot()
+		local ch = snap and snap.Champions and snap.Champions[uid]
+		if not ch then return tostring(uid) end
+		local nm = getChampionInfo(ch.id)
+		local lvl = (LevelConfig and LevelConfig.resolve) and LevelConfig.resolve(ch).level or 1
+		return string.format("%s Lv.%d", nm, lvl)
+	end
+
+	uiRefs.unitDrop = createDropdown({ parent=uL, title="Unit", pos=UDim2.fromOffset(8,8), size=UDim2.new(1,-16,0,28), multi=false, stateKey="unitSelectedUid", getItems=getChampionChoices, getDisplayText=function() return champLabelByUid(state.unitSelectedUid) end })
+	createDropdown({ parent=uL, title="Min Grade", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="statTargetGrade", getItems=function() return CHOICES.STAT_GRADE end, getDisplayText=function() return tostring(state.statTargetGrade or "S").."+" end })
+	createDropdown({ parent=uL, title="Lock Stats", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.statLocks, getItems=function() return CHOICES.STAT_NAMES end, getDisplayText=function() local t={} for k,v in pairs(state.statLocks) do if v then table.insert(t,k) end end table.sort(t) return #t==0 and "None" or table.concat(t,", ") end })
+	createStateButton(uL, "Auto Reroll Stats", UDim2.fromOffset(8,106), UDim2.new(1,-16,0,32), "autoStatReroll")
+	createPrimaryButton(uL, "Roll Stats Once", UDim2.fromOffset(8,142), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runStatRerollStep, statusBadge) end)
+	uiRefs.unitStatInfoLbl = mkLbl(uL, UDim2.fromOffset(10,176), UDim2.new(1,-20,0,84), "Stat Rerolls: 0 | Locks: 0\nUnit: None selected", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
+
+	uiRefs.traitUnitDrop = createDropdown({ parent=uR, title="Trait Unit", pos=UDim2.fromOffset(8,8), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitUnitUid", getItems=getChampionChoices, getDisplayText=function() return champLabelByUid(state.traitUnitUid) end })
+	createDropdown({ parent=uR, title="Trait Slot", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitSlot", getItems=function() return CHOICES.TRAIT_SLOT end, getDisplayText=function() for _,c in ipairs(CHOICES.TRAIT_SLOT) do if c.value==state.traitSlot then return c.label end end return tostring(state.traitSlot) end })
+	createDropdown({ parent=uR, title="Target Traits", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.targetTraits, getItems=getTraitChoices, getDisplayText=function() local c=0 for _,v in pairs(state.targetTraits) do if v then c=c+1 end end return c==0 and "Select Traits..." or (c.." target(s)") end })
+	createToggleRow(uR, "Safety Guard (Keep Mythic/Secret)", UDim2.fromOffset(8,104), UDim2.new(1,-16,0,28), state.traitSafetyGuard, THEME.amber, function(v) state.traitSafetyGuard=v end)
+	createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,136), UDim2.new(1,-16,0,32), "autoTraitReroll")
+	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,172), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
+	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,206), UDim2.new(1,-20,0,84), "Trait Tokens: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
 end
 
 -- 8. RAIDS, TOWER & STAGES PAGE
@@ -4553,7 +4588,7 @@ local function updateLiveLabels()
 	if state.updateAfkStats then state.updateAfkStats() end
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
-	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.shieldBreakDropdown.refresh() uiRefs.shieldBrokenDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh()
+	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.shieldBreakDropdown.refresh() uiRefs.shieldBrokenDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh() uiRefs.unitDrop.refresh() uiRefs.traitUnitDrop.refresh()
 	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
 	if uiRefs.webhookStatusLbl then
 		local remWh = math.max(0, (state.webhookInterval or 300) - (os.time() - (tonumber(state.lastWebhookUnix) or 0)))
@@ -4577,6 +4612,31 @@ local function updateLiveLabels()
 		local cnt = 0 for _ in pairs(snap.Champions or {}) do cnt = cnt + 1 end
 		uiRefs.summonGemsLbl.Text = string.format("Gems: %d | Units: %d", it.gems or 0, cnt)
 		uiRefs.merchBalanceLbl.Text = state.getMerchantCostSummary()
+		if uiRefs.unitStatInfoLbl then
+			local sr, sl = it.stat_reroll or 0, it.stat_lock or 0
+			local sUid = state.unitSelectedUid
+			local ch = sUid and snap.Champions and snap.Champions[sUid]
+			if ch then
+				local nm = getChampionInfo(ch.id)
+				local s1, s2, s3 = getChampStatGrades(ch)
+				uiRefs.unitStatInfoLbl.Text = string.format("Stat Rerolls: %d | Locks: %d\n%s\nSTR: %s | SPI: %s | VIT: %s", sr, sl, nm, s1, s2, s3)
+			else
+				uiRefs.unitStatInfoLbl.Text = string.format("Stat Rerolls: %d | Locks: %d\nUnit: None selected", sr, sl)
+			end
+		end
+		if uiRefs.unitTraitInfoLbl then
+			local tok = it.trait_tokens or 0
+			local tUid = state.traitUnitUid
+			local ch = tUid and snap.Champions and snap.Champions[tUid]
+			if ch then
+				local nm = getChampionInfo(ch.id)
+				local t1 = tostring(getChampTrait(ch, 1) or "None")
+				local t2 = tostring(getChampTrait(ch, 2) or "None")
+				uiRefs.unitTraitInfoLbl.Text = string.format("Trait Tokens: %d\n%s\nSlot 1: %s\nSlot 2: %s", tok, nm, t1, t2)
+			else
+				uiRefs.unitTraitInfoLbl.Text = string.format("Trait Tokens: %d\nTrait Unit: None selected", tok)
+			end
+		end
 	end
 	uiRefs.summonStartBtn.Text = "Fast Auto Summon: " .. (state.autoSummon and "ON" or "OFF")
 	uiRefs.summonStartBtn.BackgroundColor3 = state.autoSummon and THEME.green or THEME.red
