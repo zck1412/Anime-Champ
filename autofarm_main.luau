@@ -4096,7 +4096,7 @@ do
 	uiRefs.unitDrop = createDropdown({ parent=uL, title="Unit", pos=UDim2.fromOffset(8,8), size=UDim2.new(1,-16,0,28), multi=false, stateKey="unitSelectedUid", getItems=getChampionChoices, getDisplayText=function() return champLabelByUid(state.unitSelectedUid) end })
 	createDropdown({ parent=uL, title="Min Grade", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="statTargetGrade", getItems=function() return CHOICES.STAT_GRADE end, getDisplayText=function() return tostring(state.statTargetGrade or "S").."+" end })
 	createDropdown({ parent=uL, title="Lock Stats", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.statLocks, getItems=function() return CHOICES.STAT_NAMES end, getDisplayText=function() local t={} for k,v in pairs(state.statLocks) do if v then table.insert(t,k) end end table.sort(t) return #t==0 and "None" or table.concat(t,", ") end })
-	createStateButton(uL, "Auto Reroll Stats", UDim2.fromOffset(8,106), UDim2.new(1,-16,0,32), "autoStatReroll")
+	uiRefs.statRollBtn = createStateButton(uL, "Auto Reroll Stats", UDim2.fromOffset(8,106), UDim2.new(1,-16,0,32), "autoStatReroll")
 	createPrimaryButton(uL, "Roll Stats Once", UDim2.fromOffset(8,142), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runStatRerollStep, statusBadge) end)
 	uiRefs.unitStatInfoLbl = mkLbl(uL, UDim2.fromOffset(10,176), UDim2.new(1,-20,0,84), "Stat Rerolls: 0 | Locks: 0\nUnit: None selected", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
 
@@ -4104,7 +4104,7 @@ do
 	createDropdown({ parent=uR, title="Trait Slot", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitSlot", getItems=function() return CHOICES.TRAIT_SLOT end, getDisplayText=function() for _,c in ipairs(CHOICES.TRAIT_SLOT) do if c.value==state.traitSlot then return c.label end end return tostring(state.traitSlot) end })
 	createDropdown({ parent=uR, title="Target Traits", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.targetTraits, getItems=getTraitChoices, getDisplayText=function() local c=0 for _,v in pairs(state.targetTraits) do if v then c=c+1 end end return c==0 and "Select Traits..." or (c.." target(s)") end })
 	createToggleRow(uR, "Safety Guard (Keep Mythic/Secret)", UDim2.fromOffset(8,104), UDim2.new(1,-16,0,28), state.traitSafetyGuard, THEME.amber, function(v) state.traitSafetyGuard=v end)
-	createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,136), UDim2.new(1,-16,0,32), "autoTraitReroll")
+	uiRefs.traitRollBtn = createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,136), UDim2.new(1,-16,0,32), "autoTraitReroll")
 	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,172), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
 	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,206), UDim2.new(1,-20,0,84), "Trait Tokens: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
 end
@@ -4641,6 +4641,14 @@ local function updateLiveLabels()
 	end
 	uiRefs.summonStartBtn.Text = "Fast Auto Summon: " .. (state.autoSummon and "ON" or "OFF")
 	uiRefs.summonStartBtn.BackgroundColor3 = state.autoSummon and THEME.green or THEME.red
+	if uiRefs.statRollBtn then
+		uiRefs.statRollBtn.Text = "Auto Reroll Stats: " .. (state.autoStatReroll and "ON" or "OFF")
+		uiRefs.statRollBtn.BackgroundColor3 = state.autoStatReroll and THEME.green or THEME.red
+	end
+	if uiRefs.traitRollBtn then
+		uiRefs.traitRollBtn.Text = "Auto Roll Trait: " .. (state.autoTraitReroll and "ON" or "OFF")
+		uiRefs.traitRollBtn.BackgroundColor3 = state.autoTraitReroll and THEME.green or THEME.red
+	end
 end
 
 local minimized, highGlass = false, false
@@ -4708,8 +4716,16 @@ function state.fastStep()
 	if state.skipAnimation and state.autoSummon then dismissBannerCutsceneOverlay() end
 	if state.towerAutoClaim then state.dismissResourcesGetPopup(statusBadge) end
 	if state.autoSummon and (os.clock() - state.lastSummonTime) >= state.summonDelay then state.lastSummonTime = os.clock() runOneSummon(statusBadge) end
-	if state.autoTraitReroll and (os.clock() - state.lastTraitTime) >= 0.18 then state.lastTraitTime = os.clock() runTraitRerollStep(statusBadge) end
-	if state.autoStatReroll and (os.clock() - state.lastStatTime) >= 0.25 then state.lastStatTime = os.clock() runStatRerollStep(statusBadge) end
+	if state.autoTraitReroll and not state._traitBusy and (os.clock() - state.lastTraitTime) >= 0.18 then
+		state.lastTraitTime = os.clock()
+		state._traitBusy = true
+		task.spawn(function() pcall(runTraitRerollStep, statusBadge) state._traitBusy = false end)
+	end
+	if state.autoStatReroll and not state._statBusy and (os.clock() - state.lastStatTime) >= 0.25 then
+		state.lastStatTime = os.clock()
+		state._statBusy = true
+		task.spawn(function() pcall(runStatRerollStep, statusBadge) state._statBusy = false end)
+	end
 	if state.autoEquipBestBase and (os.clock() - state.lastEquipCheck) >= 3.0 then state.lastEquipCheck = os.clock() equipBestBaseStatsAction(statusBadge, true) end
 	if state.autoBuyMerchants and (os.clock() - state.lastMerchantCheck) >= 5.0 then state.lastMerchantCheck = os.clock() runAutoBuyMerchants(statusBadge, false) end
 	if state.autoClaimRewards and (os.clock() - state.lastRewardCheck) >= 6.0 then state.lastRewardCheck = os.clock() runAutoClaimRewards(statusBadge, false) end
