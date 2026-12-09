@@ -2720,9 +2720,9 @@ local function fetchPublicServers(placeId)
 	if state._srvRateLimitUntil and os.clock() < state._srvRateLimitUntil then
 		return cached and cached.list or {}
 	end
-	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", pid)
+	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100", pid)
 	local body, statusCode = nil, nil
-	local reqFn = request or http_request
+	local reqFn = request or http_request or (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request)
 	if type(reqFn) == "function" then
 		local okR, r = pcall(reqFn, { Url = url, Method = "GET" })
 		if okR and type(r) == "table" then
@@ -2781,7 +2781,7 @@ local function teleportToEmptiestServer(placeId, statusLabel, onlyIfSmaller)
 	state.customReturnPending = true
 	state.customReturnAttemptAt = os.clock()
 	state.customReturnFailed = false
-	state.pendingPostRunReturn = false
+	state.pendingPostRunReturn = (state.returnServerMode == "emptiest")
 	if state.autoExecuteOnTeleport then queueTeleportReload() end
 	saveConfig()
 	if statusLabel then
@@ -2802,11 +2802,11 @@ local function returnToCustomServer(statusLabel)
 	if state.returnServerMode == "lobby" then return false end
 	if state.customReturnFailed and (os.clock() - (state.customReturnFailedAt or 0)) < 45 then return false end
 	if state.customReturnPending then
-		if (os.clock() - (state.customReturnAttemptAt or 0)) < 4.5 then return true end
+		if (os.clock() - (state.customReturnAttemptAt or 0)) < 16 then return true end
 		state.customReturnPending = false
 		state.customReturnFailed = true
 		state.customReturnFailedAt = os.clock()
-		state.pendingPostRunReturn = false
+		if state.returnServerMode ~= "emptiest" then state.pendingPostRunReturn = false end
 		saveConfig()
 		if statusLabel then pcall(function() statusLabel.Text = "  [Server] Saved server closed -> Lobby fallback" end) end
 		return false
@@ -2814,7 +2814,8 @@ local function returnToCustomServer(statusLabel)
 	if (os.clock() - state.lastReturnAttempt) < 12 then return false end
 	if state.returnServerMode == "emptiest" then
 		local gmNow = workspace:GetAttribute("GamemodeId") or "overworld"
-		local pid = (gmNow == "overworld") and game.PlaceId or (state.preRunPlaceId > 0 and state.preRunPlaceId or state.savedServerPlaceId)
+		if gmNow == "overworld" and game.PlaceId > 0 then state.overworldPlaceId = game.PlaceId end
+		local pid = (gmNow == "overworld") and game.PlaceId or (state.preRunPlaceId > 0 and state.preRunPlaceId or (state.savedServerPlaceId > 0 and state.savedServerPlaceId or (state.overworldPlaceId or 0)))
 		if pid <= 0 then return false end
 		return teleportToEmptiestServer(pid, statusLabel, gmNow == "overworld")
 	end
