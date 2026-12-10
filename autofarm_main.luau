@@ -450,8 +450,12 @@ loadConfig()
 
 function state.restoreIdentity()
 	if not state.needsElevatedUi then return end
-	if type(getthreadidentity) == "function" and type(setthreadidentity) == "function" then
-		if getthreadidentity() < 8 then pcall(setthreadidentity, 8) end
+	local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
+	local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+	if type(setId) == "function" then
+		if type(getId) ~= "function" or (getId() or 0) < 8 then
+			pcall(setId, 8)
+		end
 	end
 end
 
@@ -4763,15 +4767,18 @@ function state.mainStep()
 				if raidOnWait and state.raidWaitFallbackFarm and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
 				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower") or (topTask == "autoRaid" and state.raidNoOfferedMatch and state.raidWaitFallbackFarm ~= false)
 				if raidOnWait and state.raidWaitFallbackFarm == false then allowOther = false topTask = nil end
+				if state.restoreIdentity then state.restoreIdentity() end
 				if uiRefs.raidCooldownLbl then
-					if raidOnWait then
-						local rem = math.max(0, math.ceil(state.raidCooldownEnd - os.clock()))
-						uiRefs.raidCooldownLbl.Text = string.format("Raid Wait: %d:%02d%s", math.floor(rem / 60), rem % 60, allowOther and (" -> " .. tostring(topTask or "Idle")) or "")
-						uiRefs.raidCooldownLbl.TextColor3 = THEME.amber
-					else
-						uiRefs.raidCooldownLbl.Text = "Raid Status: Ready"
-						uiRefs.raidCooldownLbl.TextColor3 = THEME.muted
-					end
+					pcall(function()
+						if raidOnWait then
+							local rem = math.max(0, math.ceil(state.raidCooldownEnd - os.clock()))
+							uiRefs.raidCooldownLbl.Text = string.format("Raid Wait: %d:%02d%s", math.floor(rem / 60), rem % 60, allowOther and (" -> " .. tostring(topTask or "Idle")) or "")
+							uiRefs.raidCooldownLbl.TextColor3 = THEME.amber
+						else
+							uiRefs.raidCooldownLbl.Text = "Raid Status: Ready"
+							uiRefs.raidCooldownLbl.TextColor3 = THEME.muted
+						end
+					end)
 				end
 				if allowOther and state.autoOpenChests and not state.isDoingBossRun and not state.isDoingQuestAction and (os.clock() - state.lastChestCheck) >= 2.5 then
 					state.lastChestCheck = os.clock() openEligibleChests(resolveWorldName(state.farmWorld), state.openKeyChests, statusBadge)
