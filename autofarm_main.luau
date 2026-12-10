@@ -419,27 +419,35 @@ function state.syncRaidMapSettings()
 end
 
 function state.getOfferedRaidCandidates()
-	local candidates = {}
-	if state.raidBaseId == "offered" then
-		local offeredSet, hasOffered = {}, false
-		if RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
-			local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
-			if okP and type(pL) == "table" then
-				for _, pr in ipairs(pL) do
-					if pr.baseId then offeredSet[pr.baseId] = true hasOffered = true end
-				end
+	local offeredSet, hasOffered = {}, false
+	if RaidRunConfig and RaidRunConfig.offeredPairs and QuestsConfig and QuestsConfig.dailyCurrentDay then
+		local okP, pL = pcall(function() return RaidRunConfig.offeredPairs(QuestsConfig.dailyCurrentDay()) end)
+		if okP and type(pL) == "table" then
+			for _, pr in ipairs(pL) do
+				if pr.baseId then offeredSet[pr.baseId] = true hasOffered = true end
 			end
 		end
-		state.syncRaidMapSettings()
+	end
+	state.syncRaidMapSettings()
+	local candidates, added = {}, {}
+	local function addIfValid(bId)
+		if bId and not added[bId] and (not hasOffered or offeredSet[bId]) then
+			added[bId] = true
+			table.insert(candidates, bId)
+		end
+	end
+
+	if state.raidBaseId == "offered" then
 		for _, bId in ipairs(state.raidPriority) do
-			if state.raidSelectedMaps[bId] ~= false and (not hasOffered or offeredSet[bId]) then
-				table.insert(candidates, bId)
-			end
+			if state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
 		end
 		return candidates, true
 	elseif state.raidBaseId and state.raidBaseId ~= "" then
-		table.insert(candidates, state.raidBaseId)
-		return candidates, false
+		addIfValid(state.raidBaseId)
+		for _, bId in ipairs(state.raidPriority) do
+			if state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
+		end
+		return candidates, (#candidates == 0)
 	end
 	table.insert(candidates, "marines")
 	return candidates, false
