@@ -155,13 +155,14 @@ local CHOICES = {
 	PULL_DELAY = { {label="100 ms (Max)",value=0.1}, {label="200 ms",value=0.2}, {label="350 ms",value=0.35}, {label="600 ms",value=0.6} },
 	BOOSTER = { {label="None",value="none"}, {label="Luck Booster",value="luck_booster"}, {label="Super Luck Booster",value="super_luck_booster"}, {label="Ultra Luck Booster",value="ultra_luck_booster"} },
 	TRAIT_SLOT = { {label="Slot 1 Only",value=1}, {label="Slot 2 Only",value=2}, {label="Both Slots (1 & 2)",value=0} },
+	TRAIT_POOL = { {label="Normal (Trait Tokens)",value="normal"}, {label="Holiday (Holiday Tokens)",value="holiday"} },
 	TOKEN_RESERVE = { {label="No Reserve (0)",value=0}, {label="Reserve 10",value=10}, {label="Reserve 25",value=25}, {label="Reserve 50",value=50}, {label="Reserve 100",value=100} },
 	TP_CATEGORY = { {label="Worlds",value="Worlds"}, {label="Champion City Hub",value="Hub"}, {label="NPCs",value="NPCs"}, {label="Boss Gates",value="BossGates"}, {label="Banners",value="Banners"}, {label="Merchants",value="Merchants"}, {label="Machines",value="Machines"} },
-	MERCHANT_CURRENCY = { {label="Gold Merchant (Gold)",value="GoldMerchant"}, {label="Raid Merchant (Raid Medals)",value="RaidMerchant"}, {label="Tower Merchant (Tower Coins)",value="TowerMerchant"} },
+	MERCHANT_CURRENCY = { {label="Gold Merchant (Gold)",value="GoldMerchant"}, {label="Raid Merchant (Raid Medals)",value="RaidMerchant"}, {label="Tower Merchant (Tower Coins)",value="TowerMerchant"}, {label="Candy Cane Merchant",value="CandyCaneMerchant"}, {label="Defense Merchant",value="DefenseMerchant"}, {label="Shard Merchant",value="ShardMerchant"} },
 	TOWER_TYPE = { {label="Infinite Tower",value="infinite"}, {label="Elemental Tower",value="elemental"} },
 	STAT_GRADE = { {label="A or Better",value="A"}, {label="S or Better",value="S"}, {label="SS or Better (3*+)",value="SS"}, {label="SSS Only (3*+)",value="SSS"} },
 	STAT_NAMES = { {label="Strength",value="strength"}, {label="Spirit",value="spirit"}, {label="Vitality",value="vitality"} },
-	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
+	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Holiday Calendar",value="holiday_calendar"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
 	AFTER_MATCH_VOTE = { {label="Retry",value="retry"}, {label="Next",value="next"}, {label="Return to Lobby",value="lobby"} },
 	RETURN_SERVER_MODE = { {label="Lobby (Normal)",value="lobby"}, {label="Emptiest Public Server",value="emptiest"}, {label="Previous Server Before Run",value="previous"}, {label="Saved Private Server",value="saved"} },
 	UI_SCALE = { {label="Auto (Fit Screen)",value=0}, {label="50%",value=0.5}, {label="65%",value=0.65}, {label="75%",value=0.75}, {label="85%",value=0.85}, {label="100% (Default)",value=1.0}, {label="115%",value=1.15}, {label="125%",value=1.25} },
@@ -171,6 +172,7 @@ local CHOICES = {
 		{ label = "Ant Hive", value = "ant_hive" },
 		{ label = "Fire Clan", value = "fire_clan" },
 		{ label = "Curse City", value = "curse_city" },
+		{ label = "Holiday Village", value = "holiday_village" },
 	},
 	FALLBACK_BANNERS = {
 		{ id = "alien", name = "First King" },
@@ -269,12 +271,12 @@ local state = {
 	selectedMerchants = { GoldMerchant=false, RaidMerchant=false, TowerMerchant=false },
 	selectedMerchantItems = {}, merchantItemQtys = {}, lastMerchantCheck = 0,
 	autoClaimRewards = false,
-	rewardSources = { daily_bonus=true, milestones=true, season_pass=true, countdown_pack=true, free_store=true, discoveries=true, gifts=false },
+	rewardSources = { daily_bonus=true, holiday_calendar=true, milestones=true, season_pass=true, countdown_pack=true, free_store=true, discoveries=true, gifts=false },
 	lastRewardCheck = 0,
 	autoSummon = false, summonBanner = "alien", summonCount = 10, summonBooster = "none", summonDelay = 0.1,
 	skipAnimation = true, stopSummonTargets = {}, autoLockHigh = true, autoDismantle = false,
 	dismantleRarities = { Common=true, Rare=true }, lastSummonTime = 0,
-	autoTraitReroll = false, traitUnitUid = nil, traitSlot = 1, targetTraits = {}, traitSafetyGuard = true, traitMinTokens = 0, lastTraitTime = 0,
+	autoTraitReroll = false, traitUnitUid = nil, traitSlot = 1, traitPool = "normal", targetTraits = {}, traitSafetyGuard = true, traitMinTokens = 0, lastTraitTime = 0,
 	unitSelectedUid = nil, unitFeedFruit = "auto", unitBulkRarities = { Common=true, Rare=true }, unitShinyGuard = true,
 	autoStatReroll = false, statLocks = {}, statTargetGrade = "S", lastStatTime = 0,
 	autoEquipBestBase = false, lastEquipCheck = 0,
@@ -318,7 +320,7 @@ local PERSIST_KEYS = {
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
 	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
-	"traitSafetyGuard","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
+	"traitSafetyGuard","traitPool","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
 	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
@@ -1017,9 +1019,11 @@ local function runTraitRerollStep(statusLabel)
 	local snap = getDataSnapshot()
 	local ch = snap and snap.Champions and snap.Champions[uid]
 	if not ch then if statusLabel then statusLabel.Text = "  Traits: Champion not found" end state.autoTraitReroll = false return end
-	local tokens = (snap.Items and snap.Items.trait_tokens) or 0
+	local pool = (state.traitPool == "holiday") and "holiday" or "normal"
+	local tokenKey = (pool == "holiday") and "holiday_trait_tokens" or "trait_tokens"
+	local tokens = (snap.Items and snap.Items[tokenKey]) or 0
 	if tokens < 1 then
-		if statusLabel then statusLabel.Text = "  Traits: Out of Trait Tokens" end state.autoTraitReroll = false return
+		if statusLabel then statusLabel.Text = (pool == "holiday") and "  Traits: Out of Holiday Tokens" or "  Traits: Out of Trait Tokens" end state.autoTraitReroll = false return
 	end
 	local traits = ch.traits or {}
 	local function kept(s)
@@ -1041,7 +1045,7 @@ local function runTraitRerollStep(statusLabel)
 	end
 	local rem = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("RerollChampionTrait")
 	if not rem then return end
-	local ok, res = pcall(function() return rem:InvokeServer(uid, tostring(slotToRoll)) end)
+	local ok, res = pcall(function() return rem:InvokeServer(uid, tostring(slotToRoll), pool) end)
 	if ok and type(res) == "table" and res.success then
 		local rId = res.trait or res.traitId or "?"
 		if statusLabel then statusLabel.Text = string.format("  Trait Slot %d -> %s (%d left)", slotToRoll, tostring(rId), tokens - 1) end
@@ -1537,6 +1541,7 @@ local function runAutoClaimRewards(statusLabel, manual)
 		return false
 	end
 	if src.daily_bonus and snap.DailyBonusClaimed == false then inv("ClaimDailyBonus") end
+	if src.holiday_calendar then inv("OpenAdventGift") end
 	if src.milestones then inv("ClaimAllMilestones") end
 	if src.season_pass then
 		inv("ClaimAllSeasonPass")
@@ -4113,12 +4118,13 @@ do
 	uiRefs.unitStatInfoLbl = mkLbl(uL, UDim2.fromOffset(10,176), UDim2.new(1,-20,0,84), "Stat Rerolls: 0 | Locks: 0\nUnit: None selected", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
 
 	uiRefs.traitUnitDrop = createDropdown({ parent=uR, title="Trait Unit", pos=UDim2.fromOffset(8,8), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitUnitUid", getItems=getChampionChoices, getDisplayText=function() return champLabelByUid(state.traitUnitUid) end })
-	createDropdown({ parent=uR, title="Trait Slot", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitSlot", getItems=function() return CHOICES.TRAIT_SLOT end, getDisplayText=function() for _,c in ipairs(CHOICES.TRAIT_SLOT) do if c.value==state.traitSlot then return c.label end end return tostring(state.traitSlot) end })
-	createDropdown({ parent=uR, title="Target Traits", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.targetTraits, getItems=getTraitChoices, getDisplayText=function() local c=0 for _,v in pairs(state.targetTraits) do if v then c=c+1 end end return c==0 and "Select Traits..." or (c.." target(s)") end })
-	createToggleRow(uR, "Safety Guard (Keep Mythic/Secret)", UDim2.fromOffset(8,104), UDim2.new(1,-16,0,28), state.traitSafetyGuard, THEME.amber, function(v) state.traitSafetyGuard=v end)
-	uiRefs.traitRollBtn = createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,136), UDim2.new(1,-16,0,32), "autoTraitReroll")
-	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,172), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
-	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,206), UDim2.new(1,-20,0,84), "Trait Tokens: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
+	createDropdown({ parent=uR, title="Trait Pool", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitPool", getItems=function() return CHOICES.TRAIT_POOL end, getDisplayText=function() return state.traitPool == "holiday" and "Holiday" or "Normal" end })
+	createDropdown({ parent=uR, title="Trait Slot", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitSlot", getItems=function() return CHOICES.TRAIT_SLOT end, getDisplayText=function() for _,c in ipairs(CHOICES.TRAIT_SLOT) do if c.value==state.traitSlot then return c.label end end return tostring(state.traitSlot) end })
+	createDropdown({ parent=uR, title="Target Traits", pos=UDim2.fromOffset(8,104), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.targetTraits, getItems=getTraitChoices, getDisplayText=function() local c=0 for _,v in pairs(state.targetTraits) do if v then c=c+1 end end return c==0 and "Select Traits..." or (c.." target(s)") end })
+	createToggleRow(uR, "Safety Guard (Keep Mythic/Secret)", UDim2.fromOffset(8,136), UDim2.new(1,-16,0,28), state.traitSafetyGuard, THEME.amber, function(v) state.traitSafetyGuard=v end)
+	uiRefs.traitRollBtn = createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,168), UDim2.new(1,-16,0,32), "autoTraitReroll")
+	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,204), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
+	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,238), UDim2.new(1,-20,0,84), "Tokens: 0 | Holiday: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
 end
 
 -- 8. RAIDS, TOWER & STAGES PAGE
@@ -4638,16 +4644,16 @@ local function updateLiveLabels()
 			end
 		end
 		if uiRefs.unitTraitInfoLbl then
-			local tok = it.trait_tokens or 0
+			local tok, hTok = it.trait_tokens or 0, it.holiday_trait_tokens or 0
 			local tUid = state.traitUnitUid
 			local ch = tUid and snap.Champions and snap.Champions[tUid]
 			if ch then
 				local nm = getChampionInfo(ch.id)
 				local t1 = tostring(getChampTrait(ch, 1) or "None")
 				local t2 = tostring(getChampTrait(ch, 2) or "None")
-				uiRefs.unitTraitInfoLbl.Text = string.format("Trait Tokens: %d\n%s\nSlot 1: %s\nSlot 2: %s", tok, nm, t1, t2)
+				uiRefs.unitTraitInfoLbl.Text = string.format("Tokens: %d | Holiday: %d\n%s\nSlot 1: %s\nSlot 2: %s", tok, hTok, nm, t1, t2)
 			else
-				uiRefs.unitTraitInfoLbl.Text = string.format("Trait Tokens: %d\nTrait Unit: None selected", tok)
+				uiRefs.unitTraitInfoLbl.Text = string.format("Tokens: %d | Holiday: %d\nTrait Unit: None selected", tok, hTok)
 			end
 		end
 	end
