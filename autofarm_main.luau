@@ -1371,7 +1371,7 @@ end
 
 -- Auto Buy Merchants (3 active merchants: GoldMerchant, RaidMerchant, TowerMerchant)
 local function getActiveMerchantSet()
-	return { GoldMerchant = true, RaidMerchant = true, TowerMerchant = true }
+	return { GoldMerchant = true, RaidMerchant = true, TowerMerchant = true, CandyCaneMerchant = true, DefenseMerchant = true, ShardMerchant = true }
 end
 
 local function getOfferPurchaseCap(mId, off, snap, weekNum)
@@ -1403,7 +1403,7 @@ local function getMerchantItemChoices()
 	local snap = getDataSnapshot()
 	local now = workspace:GetServerTimeNow()
 	local weekNum = (QuestsConfig and QuestsConfig.dailyWeekOf) and QuestsConfig.dailyWeekOf(now) or 0
-	local curNames = { gold = "Gold", raid_medal = "Medals", tower_coin = "Tower Coins" }
+	local curNames = { gold = "Gold", raid_medal = "Medals", tower_coin = "Tower Coins", candy_cane = "Candy Canes", defense_crystals = "Defense Crystals", comet_shard = "Comet Shards" }
 	for mId, m in pairs(MerchantCatalog.getAll()) do
 		if activeSet[mId] and state.selectedMerchants[mId] then
 			local cName = curNames[m.currencyId] or tostring(m.currencyId or "")
@@ -1439,8 +1439,8 @@ function state.getMerchantCostSummary()
 	local snap = getDataSnapshot()
 	local it = (snap and snap.Items) or {}
 	local activeSet = getActiveMerchantSet()
-	local curNames = { gold = "Gold", raid_medal = "Raid Medals", tower_coin = "Tower Coins" }
-	local header = string.format("Gold: %d | Medals: %d | Tower: %d", it.gold or 0, it.raid_medal or 0, it.tower_coin or 0)
+	local curNames = { gold = "Gold", raid_medal = "Raid Medals", tower_coin = "Tower Coins", candy_cane = "Candy Canes", defense_crystals = "Defense Crystals", comet_shard = "Comet Shards" }
+	local header = string.format("Gold: %d | Medals: %d | Tower: %d | Candy: %d", it.gold or 0, it.raid_medal or 0, it.tower_coin or 0, it.candy_cane or 0)
 	local hasM = false
 	for mId, on in pairs(state.selectedMerchants) do
 		if on and activeSet[mId] then hasM = true break end
