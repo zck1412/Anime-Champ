@@ -172,7 +172,7 @@ local CHOICES = {
 		{ label = "Ant Hive", value = "ant_hive" },
 		{ label = "Fire Clan", value = "fire_clan" },
 		{ label = "Curse City", value = "curse_city" },
-		{ label = "Holiday Village", value = "holiday_village" },
+		{ label = "Holiday Raid", value = "christmas" },
 	},
 	FALLBACK_BANNERS = {
 		{ id = "alien", name = "First King" },
@@ -433,7 +433,8 @@ function state.getOfferedRaidCandidates()
 	state.syncRaidMapSettings()
 	local candidates, added = {}, {}
 	local function addIfValid(bId)
-		if bId and not added[bId] and (not hasOffered or offeredSet[bId]) then
+		local isEvent = RaidRunConfig and RaidRunConfig.isEventBase and RaidRunConfig.isEventBase(bId)
+		if bId and not added[bId] and (isEvent or not hasOffered or offeredSet[bId]) then
 			added[bId] = true
 			table.insert(candidates, bId)
 		end
