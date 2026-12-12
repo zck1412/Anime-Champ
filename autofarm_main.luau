@@ -3485,10 +3485,10 @@ function state.warpToChampionCity(statusLabel)
 	return true
 end
 
-function state.getActivePriorityTask()
+function state.getActivePriorityTask(skipNoMatchRaid)
 	for _, tid in ipairs(state.taskPriority or {}) do
 		if tid == "autoRaid" then
-			if state.autoRaid and (state.raidCooldownEnd or 0) <= os.clock() then return "autoRaid" end
+			if state.autoRaid and (state.raidCooldownEnd or 0) <= os.clock() and not (skipNoMatchRaid and state.raidNoOfferedMatch and state.raidWaitFallbackFarm ~= false) then return "autoRaid" end
 		elseif tid == "autoStage" then
 			if state.autoStage or (state.fullAutoQuest and state.includeStageQuests) then return "autoStage" end
 		elseif tid == "autoTower" then
@@ -4989,7 +4989,7 @@ function state.mainStep()
 	if state.restoreIdentity then state.restoreIdentity() end
 			if gm == "overworld" then
 				if state.syncRaidCooldown then state.syncRaidCooldown(true) end
-				local topTask = state.getActivePriorityTask and state.getActivePriorityTask() or nil
+				local topTask = state.getActivePriorityTask and state.getActivePriorityTask(true) or nil
 				local raidOnWait = state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()
 				if raidOnWait and state.raidWaitFallbackFarm and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
 				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower") or (topTask == "autoRaid" and state.raidNoOfferedMatch and state.raidWaitFallbackFarm ~= false)
@@ -5000,6 +5000,9 @@ function state.mainStep()
 						if raidOnWait then
 							local rem = math.max(0, math.ceil(state.raidCooldownEnd - os.clock()))
 							uiRefs.raidCooldownLbl.Text = string.format("Raid Wait: %d:%02d%s", math.floor(rem / 60), rem % 60, allowOther and (" -> " .. tostring(topTask or "Idle")) or "")
+							uiRefs.raidCooldownLbl.TextColor3 = THEME.amber
+						elseif state.autoRaid and state.raidNoOfferedMatch then
+							uiRefs.raidCooldownLbl.Text = string.format("Raid: No Match%s", allowOther and (" -> " .. tostring(topTask or "Idle")) or "")
 							uiRefs.raidCooldownLbl.TextColor3 = THEME.amber
 						else
 							uiRefs.raidCooldownLbl.Text = "Raid Status: Ready"
@@ -5021,7 +5024,7 @@ function state.mainStep()
 					state.lastQuestCheck = os.clock() runAutoGetQuests(statusBadge)
 				end
 			end
-			local activeTaskNow = (gm == "overworld" and state.getActivePriorityTask) and state.getActivePriorityTask() or nil
+			local activeTaskNow = (gm == "overworld" and state.getActivePriorityTask) and state.getActivePriorityTask(true) or nil
 			if gm == "overworld" and (activeTaskNow == "autoFarm" or activeTaskNow == "fullAutoQuest") and (not ((state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()) and state.raidWaitFallbackFarm == false)) and (state.autoFarm or state.fullAutoQuest) and not state.isDoingQuestAction and not state.isDoingBossRun then
 				local char, _, hrp = getCharacterParts()
 				if char and hrp then
