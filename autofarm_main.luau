@@ -380,15 +380,13 @@ local function saveConfig()
 	return pcall(writefile, CFG_PATH, enc)
 end
 
-local function loadConfig()
-	if not (isfile and readfile and isfile(CFG_PATH)) then return false end
-	local okR, raw = pcall(readfile, CFG_PATH)
-	if not okR or type(raw) ~= "string" or raw == "" then return false end
-	local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not okD or type(dec) ~= "table" then return false end
+function state._applyConfigTable(dec)
+	if type(dec) ~= "table" then return false, "invalid table" end
+	local applied = 0
 	for _, k in ipairs(PERSIST_KEYS) do
-		if dec[k] ~= nil then state[k] = dec[k] end
+		if dec[k] ~= nil then state[k] = dec[k] applied = applied + 1 end
 	end
+	if applied == 0 then return false, "no valid config keys" end
 	if state.activeTab == "Traits" or state.activeTab == "Units" then state.activeTab = "Farm" end
 	if tonumber(state.raidCooldownUnixEnd) and state.raidCooldownUnixEnd > os.time() then
 		state.raidCooldownEnd = os.clock() + (state.raidCooldownUnixEnd - os.time())
@@ -417,6 +415,32 @@ local function loadConfig()
 	end
 	if type(state.boonPriority) ~= "table" or #state.boonPriority == 0 then state.boonPriority = getDefaultBoonPriority() end
 	if state.syncRaidMapSettings then state.syncRaidMapSettings() end
+	return true
+end
+
+local function loadConfig()
+	if not (isfile and readfile and isfile(CFG_PATH)) then return false end
+	local okR, raw = pcall(readfile, CFG_PATH)
+	if not okR or type(raw) ~= "string" or raw == "" then return false end
+	local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not okD or type(dec) ~= "table" then return false end
+	return state._applyConfigTable(dec)
+end
+
+function state.exportConfigJson()
+	local out = {}
+	for _, k in ipairs(PERSIST_KEYS) do out[k] = state[k] end
+	local ok, enc = pcall(HttpService.JSONEncode, HttpService, out)
+	return ok and enc or nil
+end
+
+function state.importConfigJson(raw)
+	if type(raw) ~= "string" or raw:gsub("%s+", "") == "" then return false, "Empty input" end
+	local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not okD or type(dec) ~= "table" then return false, "Invalid JSON" end
+	local okA, errA = state._applyConfigTable(dec)
+	if not okA then return false, errA end
+	saveConfig()
 	return true
 end
 
@@ -4360,15 +4384,46 @@ do
 	})
 	mkLbl(scR, UDim2.fromOffset(10,118), UDim2.new(1,-20,1,-126), "When Smart Cast is ON:\n• Enemy has Shield/Guard -> casts Break Shield slots.\n• Shield broken (or no shield) -> casts After Break slots.", Color3.fromRGB(147,197,253), 11, true)
 
-	local cfgL, cfgR = createCard(gV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(gV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
-	createToggleRow(cfgL, "Auto Execute on Teleport", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.autoExecuteOnTeleport, THEME.green, function(v) state.autoExecuteOnTeleport=v syncAutoExecuteSetup() statusBadge.Text = v and "  Auto-Execute Enabled" or "  Auto-Execute Disabled" end)
-	createPrimaryButton(cfgL, "Save All Settings Now", UDim2.fromOffset(8,52), UDim2.new(1,-16,0,30), THEME.accent, function() local ok,err=saveConfig() statusBadge.Text = ok and "  Config saved!" or ("  Save error: "..tostring(err)) end)
-	createPrimaryButton(cfgL, "Queue Teleport Reload Now", UDim2.fromOffset(8,88), UDim2.new(1,-16,0,30), THEME.control, function() statusBadge.Text = queueTeleportReload() and "  Queued reload!" or "  queue_on_teleport unavailable" end)
-	createDropdown({ parent=cfgL, title="UI Scale", pos=UDim2.fromOffset(8,124), size=UDim2.new(1,-16,0,28), multi=false, stateKey="uiScale", getItems=function() return CHOICES.UI_SCALE end, getDisplayText=function() local s = tonumber(state.uiScale) or 0 return s <= 0 and "Auto (Fit)" or (math.floor(s * 100 + 0.5) .. "%") end, onToggle=function(v) state.uiScale = v if state.updateUiScale then state.updateUiScale() end saveConfig() end })
-	mkLbl(cfgL, UDim2.fromOffset(10,158), UDim2.new(1,-20,1,-166), "Auto Execute stores settings in ACXStudio/config.json and resumes active farms, raids, AFK stats & priority order across teleports.", THEME.muted, 11, true)
-	mkLbl(cfgR, UDim2.fromOffset(10,6), UDim2.new(1,-20,0,22), "Task Priority (Drag rows to reorder, #1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
-	uiRefs.taskScroll = Instance.new("ScrollingFrame", cfgR)
-	uiRefs.taskScroll.Position, uiRefs.taskScroll.Size, uiRefs.taskScroll.BackgroundColor3, uiRefs.taskScroll.BackgroundTransparency, uiRefs.taskScroll.BorderSizePixel, uiRefs.taskScroll.ScrollBarThickness, uiRefs.taskScroll.CanvasSize = UDim2.fromOffset(8,30), UDim2.new(1,-16,1,-38), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(uiRefs.taskScroll, 8) addStroke(uiRefs.taskScroll, THEME.border, 0.90)
+	do
+		local cfgL, cfgR = createCard(gV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(gV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+		createToggleRow(cfgL, "Auto Execute on Teleport", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,34), state.autoExecuteOnTeleport, THEME.green, function(v) state.autoExecuteOnTeleport=v syncAutoExecuteSetup() statusBadge.Text = v and "  Auto-Execute Enabled" or "  Auto-Execute Disabled" end)
+		createPrimaryButton(cfgL, "Save All Settings Now", UDim2.fromOffset(8,52), UDim2.new(1,-16,0,30), THEME.accent, function() local ok,err=saveConfig() statusBadge.Text = ok and "  Config saved!" or ("  Save error: "..tostring(err)) end)
+		createPrimaryButton(cfgL, "Queue Teleport Reload Now", UDim2.fromOffset(8,88), UDim2.new(1,-16,0,30), THEME.control, function() statusBadge.Text = queueTeleportReload() and "  Queued reload!" or "  queue_on_teleport unavailable" end)
+		createDropdown({ parent=cfgL, title="UI Scale", pos=UDim2.fromOffset(8,124), size=UDim2.new(1,-16,0,28), multi=false, stateKey="uiScale", getItems=function() return CHOICES.UI_SCALE end, getDisplayText=function() local s = tonumber(state.uiScale) or 0 return s <= 0 and "Auto (Fit)" or (math.floor(s * 100 + 0.5) .. "%") end, onToggle=function(v) state.uiScale = v if state.updateUiScale then state.updateUiScale() end saveConfig() end })
+		mkLbl(cfgL, UDim2.fromOffset(10,160), UDim2.new(1,-20,0,18), "Share / Import Full Config (JSON):", THEME.text, 11, false, Enum.Font.GothamBold)
+		local cfgBox = Instance.new("TextBox", cfgL)
+		cfgBox.Position, cfgBox.Size, cfgBox.BackgroundColor3, cfgBox.BackgroundTransparency, cfgBox.TextColor3 = UDim2.fromOffset(8,180), UDim2.new(1,-16,0,62), THEME.bg, 0.34, THEME.text
+		cfgBox.PlaceholderText, cfgBox.PlaceholderColor3, cfgBox.Text, cfgBox.Font, cfgBox.TextSize = "Paste shared config JSON here...", THEME.muted, "", Enum.Font.Code, 10
+		cfgBox.MultiLine, cfgBox.ClearTextOnFocus, cfgBox.TextWrapped, cfgBox.TextXAlignment, cfgBox.TextYAlignment = true, false, true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+		addCorner(cfgBox, 7) addStroke(cfgBox, THEME.border, 0.90)
+		createPrimaryButton(cfgL, "Export / Copy", UDim2.fromOffset(8,248), UDim2.new(0.5,-10,0,28), THEME.accent, function()
+			local json = state.exportConfigJson()
+			if json then
+				cfgBox.Text = json
+				local clip = setclipboard or toclipboard
+				if type(clip) == "function" then pcall(clip, json) end
+				statusBadge.Text = type(clip) == "function" and "  Full config copied!" or "  Full config exported!"
+			end
+		end)
+		createPrimaryButton(cfgL, "Import & Apply", UDim2.new(0.5,2,0,248), UDim2.new(0.5,-10,0,28), THEME.green, function()
+			local ok, err = state.importConfigJson(cfgBox.Text)
+			if ok then
+				if state.updateUiScale then state.updateUiScale() end
+				if uiRefs.rebuildTaskPriorityUI then uiRefs.rebuildTaskPriorityUI() end
+				if uiRefs.rebuildRaidMapListUI then uiRefs.rebuildRaidMapListUI() end
+				if uiRefs.rebuildBoonListUI then uiRefs.rebuildBoonListUI() end
+				if uiRefs.rebuildMerchantOffersUI then uiRefs.rebuildMerchantOffersUI() end
+				if updateLiveLabels then updateLiveLabels() end
+				statusBadge.Text = "  Config imported & saved!"
+			else
+				statusBadge.Text = "  Import failed: " .. tostring(err)
+			end
+		end)
+		mkLbl(cfgL, UDim2.fromOffset(8,282), UDim2.new(1,-16,0,8), "", THEME.muted, 10)
+		mkLbl(cfgR, UDim2.fromOffset(10,6), UDim2.new(1,-20,0,22), "Task Priority (Drag rows to reorder, #1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
+		uiRefs.taskScroll = Instance.new("ScrollingFrame", cfgR)
+		uiRefs.taskScroll.Position, uiRefs.taskScroll.Size, uiRefs.taskScroll.BackgroundColor3, uiRefs.taskScroll.BackgroundTransparency, uiRefs.taskScroll.BorderSizePixel, uiRefs.taskScroll.ScrollBarThickness, uiRefs.taskScroll.CanvasSize = UDim2.fromOffset(8,30), UDim2.new(1,-16,1,-38), THEME.bg, 0.36, 0, 4, UDim2.fromOffset(0,0) addCorner(uiRefs.taskScroll, 8) addStroke(uiRefs.taskScroll, THEME.border, 0.90)
+	end
 	uiRefs.taskRowWidgets = {}
 	uiRefs.refreshTaskPriorityStatus = function()
 		for tid, w in pairs(uiRefs.taskRowWidgets or {}) do
