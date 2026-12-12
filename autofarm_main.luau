@@ -3640,6 +3640,12 @@ local function stepAutoRaidAndStage(statusLabel)
 					if state.restoreIdentity then state.restoreIdentity() end
 				end
 				openEligibleChests("All", state.openKeyChests, statusLabel)
+				if state.openKeyChests then
+					task.wait(0.35)
+					if state.hasEligibleChest("All", true) then
+						openEligibleChests("All", true, statusLabel)
+					end
+				end
 				if state._raidPrevTeamSlot then
 					task.wait(0.25)
 					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Restoring Team #" .. tostring(state._raidPrevTeamSlot) .. "..." end) end
@@ -3653,6 +3659,12 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 			else
 				openEligibleChests("All", state.openKeyChests, statusLabel)
+				if state.openKeyChests then
+					task.wait(0.35)
+					if state.hasEligibleChest("All", true) then
+						openEligibleChests("All", true, statusLabel)
+					end
+				end
 			end
 		end
 		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
