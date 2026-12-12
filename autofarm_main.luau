@@ -29,20 +29,34 @@ for _, c in ipairs({ PlayerGui, okH0 and hui0 or nil }) do
 	if c then local o = c:FindFirstChild(EXISTING_GUI_NAME) if o then o:Destroy() end end
 end
 
-local function safeRequire(inst)
-	if not inst then return nil end
-	local ok, res = pcall(require, inst)
-	if ok and res ~= nil then return res end
-	local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
-	local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
-	if type(setId) == "function" then
-		local okG, prevId = pcall(getId)
-		pcall(setId, 2)
-		local ok2, res2 = pcall(require, inst)
-		if okG and type(prevId) == "number" then pcall(setId, prevId) end
-		if ok2 and res2 ~= nil then return res2 end
+local safeRequire do
+	local isXeno = (type(identifyexecutor) == "function" and tostring(identifyexecutor()):lower():find("xeno") ~= nil)
+	local requireBlocked = false
+	safeRequire = function(inst)
+		if not inst or requireBlocked then return nil end
+		local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
+		local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+		if isXeno and type(setId) == "function" then
+			local okG, prevId = pcall(getId)
+			pcall(setId, 2)
+			local ok, res = pcall(require, inst)
+			if okG and type(prevId) == "number" then pcall(setId, prevId) end
+			if ok and res ~= nil then return res end
+			requireBlocked = true
+			return nil
+		end
+		local ok, res = pcall(require, inst)
+		if ok and res ~= nil then return res end
+		if type(setId) == "function" then
+			local okG, prevId = pcall(getId)
+			pcall(setId, 2)
+			local ok2, res2 = pcall(require, inst)
+			if okG and type(prevId) == "number" then pcall(setId, prevId) end
+			if ok2 and res2 ~= nil then return res2 end
+		end
+		if type(res) == "string" and res:find("non%-RobloxScript") then requireBlocked = true end
+		return nil
 	end
-	return nil
 end
 
 local Shared, Config, Client = ReplicatedStorage:FindFirstChild("Shared"), ReplicatedStorage:FindFirstChild("Config"), ReplicatedStorage:FindFirstChild("Client")
@@ -2755,7 +2769,8 @@ end
 
 recordPreRunServer = function()
 	state.preRunPlaceId, state.preRunJobId = game.PlaceId, game.JobId
-	state.preRunIsPrivate = (game.PrivateServerId ~= "" or game.PrivateServerOwnerId ~= 0)
+	local isX = (type(identifyexecutor) == "function" and tostring(identifyexecutor()):lower():find("xeno") ~= nil)
+	state.preRunIsPrivate = (not isX) and (game.PrivateServerId ~= "" or game.PrivateServerOwnerId ~= 0) or false
 	saveConfig()
 end
 
@@ -4297,7 +4312,7 @@ do
 		local svL, svR = createCard(svV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(svV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 		createDropdown({ parent=svL, title="Return To", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,30), multi=false, stateKey="returnServerMode", getItems=function() return CHOICES.RETURN_SERVER_MODE end, getDisplayText=function() for _,c in ipairs(CHOICES.RETURN_SERVER_MODE) do if c.value==state.returnServerMode then return c.label end end return "Lobby (Normal)" end })
 		createToggleRow(svL, "Join On Raid Cooldown", UDim2.fromOffset(8,46), UDim2.new(1,-16,0,30), state.autoReturnPostRun, THEME.green, function(v) state.autoReturnPostRun=v end)
-		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId state.savedServerIsPrivate=(game.PrivateServerId~="" or game.PrivateServerOwnerId~=0) state.customReturnFailed=false state.customReturnPending=false saveConfig() statusBadge.Text="  Saved current server!" end)
+		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() local isX = (type(identifyexecutor) == "function" and tostring(identifyexecutor()):lower():find("xeno") ~= nil) state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId state.savedServerIsPrivate=(not isX) and (game.PrivateServerId~="" or game.PrivateServerOwnerId~=0) or false state.customReturnFailed=false state.customReturnPending=false saveConfig() statusBadge.Text="  Saved current server!" end)
 		createPrimaryButton(svL, "Return to Picked Server Now", UDim2.fromOffset(8,120), UDim2.new(1,-16,0,30), THEME.green, function() state.customReturnFailed=false state.customReturnPending=false state.lastReturnAttempt=0 if not returnToCustomServer(statusBadge) then statusBadge.Text="  No custom server saved" end end)
 		createPrimaryButton(svL, "Join Emptiest Server Now", UDim2.fromOffset(8,156), UDim2.new(1,-16,0,30), THEME.purple, function() task.spawn(function() local gmNow=workspace:GetAttribute("GamemodeId") or "overworld" local pid=(gmNow=="overworld") and game.PlaceId or (state.preRunPlaceId>0 and state.preRunPlaceId or state.savedServerPlaceId) if not teleportToEmptiestServer(pid, statusBadge, false) then statusBadge.Text="  No emptier public server found" end end) end)
 		uiRefs.serverInfoLbl = mkLbl(svR, UDim2.fromOffset(10,10), UDim2.new(1,-20,1,-20), "Current Job: -\nPre-Run Job: -\nSaved Private: -", Color3.fromRGB(147,197,253), 11, true, Enum.Font.Code)
