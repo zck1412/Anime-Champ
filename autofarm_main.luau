@@ -3615,13 +3615,23 @@ local function stepAutoRaidAndStage(statusLabel)
 		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
 			state.lastChestCheck = os.clock()
 			if state.raidChestSwapTeam and state.hasEligibleChest("All", state.openKeyChests) then
+				if workspace:GetAttribute("RunOver") ~= true then
+					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Waiting for RunOver before Loot Team swap..." end) end
+					for _ = 1, 18 do
+						if workspace:GetAttribute("RunOver") == true or not state.running then break end
+						task.wait(0.15)
+					end
+				end
 				local targetSlot = tonumber(state.raidLootTeamSlot) or 2
 				local prevSlot = state.getActiveTeamSlot()
-				if prevSlot and prevSlot ~= targetSlot then
+				if workspace:GetAttribute("RunOver") == true and prevSlot and prevSlot ~= targetSlot then
 					state._raidPrevTeamSlot = prevSlot
 					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Switching to Loot Team #" .. tostring(targetSlot) .. "..." end) end
 					state.switchToTeamSlot(targetSlot)
-					task.wait(0.45)
+					for _ = 1, 12 do
+						if state.getActiveTeamSlot() == targetSlot or not state.running then break end
+						task.wait(0.15)
+					end
 					if state.restoreIdentity then state.restoreIdentity() end
 				end
 				openEligibleChests("All", state.openKeyChests, statusLabel)
@@ -3629,6 +3639,10 @@ local function stepAutoRaidAndStage(statusLabel)
 					task.wait(0.25)
 					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Restoring Team #" .. tostring(state._raidPrevTeamSlot) .. "..." end) end
 					state.switchToTeamSlot(state._raidPrevTeamSlot)
+					for _ = 1, 10 do
+						if state.getActiveTeamSlot() == state._raidPrevTeamSlot or not state.running then break end
+						task.wait(0.15)
+					end
 					state._raidPrevTeamSlot = nil
 					if state.restoreIdentity then state.restoreIdentity() end
 				end
