@@ -3446,7 +3446,7 @@ function state.dismissResourcesGetPopup(statusLabel)
 	return true
 end
 
-function state.getLiveRaidCooldownSecs(targetTier)
+function state.getLiveRaidCooldownSecs(targetTier, targetBaseId)
 	if not (ClientDataService and ClientDataService.Fusion and RaidRunConfig and RaidRunConfig.allowanceLeft) then
 		return nil
 	end
@@ -3468,10 +3468,15 @@ function state.getLiveRaidCooldownSecs(targetTier)
 			return 0
 		end
 	end
-	local okL, left = pcall(RaidRunConfig.allowanceLeft, allow, nowSec)
+	local bId = targetBaseId
+	if not bId or bId == "" or bId == "offered" then
+		local cands = state.getOfferedRaidCandidates and state.getOfferedRaidCandidates() or {}
+		bId = cands[1] or ((state.raidBaseId ~= "offered" and state.raidBaseId ~= "") and state.raidBaseId) or "marines"
+	end
+	local okL, left = pcall(RaidRunConfig.allowanceLeft, bId, allow, nowSec)
 	if not okL or type(left) ~= "number" then return nil end
 	if left > 0 then return 0 end
-	local okW, waitSec = pcall(RaidRunConfig.allowanceWait, allow, nowSec)
+	local okW, waitSec = pcall(RaidRunConfig.allowanceWait, bId, allow, nowSec)
 	if okW and type(waitSec) == "number" and waitSec > 0 then
 		return math.ceil(waitSec)
 	end
