@@ -802,38 +802,114 @@ local function isChestEligible(chestInst, allowKeyChests)
 	return true, chestId, (keyId ~= nil)
 end
 
-function state.claimChristmasGiftsInOverworld(statusLabel)
-	local net = ReplicatedStorage:FindFirstChild("Network")
-	local openRemote = net and net:FindFirstChild("OpenChest")
-	if not openRemote then return 0 end
-	if state.christmasGiftArea and state.autoWorldTravel then
-		ensureWorldTravel(state.christmasGiftArea, statusLabel)
-		task.wait(0.45)
-	end
-	local opened, seenInst = 0, {}
-	local function tryOpenGift(inst)
-		if not inst or seenInst[inst] or not inst.Parent then return end
-		seenInst[inst] = true
-		local ok, cid = isChestEligible(inst, false)
-		local isGift = inst:HasTag("ChristmasGift") or tostring(cid or ""):lower():find("christmas") or tostring(cid or ""):lower():find("gift") or inst.Name:lower():find("gift")
-		if not isGift then return end
-		if not ok and not cid then cid = inst:GetAttribute("ChestId") end
-		local _, _, hrp = getCharacterParts()
-		local pos = findInstancePosition(inst)
-		if hrp and pos then
-			if statusLabel then pcall(function() statusLabel.Text = "  Opening Christmas Gift..." end) end
-			if (hrp.Position - pos).Magnitude > 14 then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.1) end
-			for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
-			if cid then pcall(function() openRemote:FireServer(cid) end) end
-			opened = opened + 1
-			task.wait(0.25)
-			if state.restoreIdentity then state.restoreIdentity() end
+do
+	local function getStandingChristmasGiftWorlds()
+		local worlds = {}
+		local ok, standing = pcall(function()
+			local clientFolder = ReplicatedStorage:FindFirstChild("Client")
+			local services = clientFolder and clientFolder:FindFirstChild("services")
+			local cgsMod = services and services:FindFirstChild("ClientChristmasGiftState")
+			local pkgs = ReplicatedStorage:FindFirstChild("Packages")
+			local fusionMod = pkgs and pkgs:FindFirstChild("Fusion")
+			if not cgsMod or not fusionMod then return nil end
+			local cgs = require(cgsMod)
+			local fusion = require(fusionMod)
+			if cgs and cgs.Standing and fusion and fusion.peek then
+				return fusion.peek(cgs.Standing)
+			end
+			return nil
+		end)
+		if ok and type(standing) == "table" and type(standing.unclaimed) == "table" then
+			for worldId, active in pairs(standing.unclaimed) do
+				if active then worlds[worldId] = true end
+			end
 		end
+		if type(state.christmasGiftArea) == "string" and state.christmasGiftArea ~= "" then
+			worlds[state.christmasGiftArea] = true
+		end
+		return worlds
 	end
-	for _, inst in ipairs(CollectionService:GetTagged("Chest")) do tryOpenGift(inst) end
-	for _, inst in ipairs(CollectionService:GetTagged("ChristmasGift")) do tryOpenGift(inst) end
-	state.christmasGiftArea = nil
-	return opened
+
+	local function isChristmasGiftModel(inst, worldId)
+		if not inst or not inst.Parent then return false end
+		if worldId and not isModelInWorld(inst, worldId) then return false end
+		local n = inst.Name:lower()
+		local cid = tostring(inst:GetAttribute("CharacterId") or ""):lower()
+		return n:find("christmas_gift") ~= nil or n:find("christmas gift") ~= nil or cid:find("christmas_gift") ~= nil or inst:HasTag("ChristmasGift")
+	end
+
+	local function findChristmasGiftTarget(worldId)
+		local hostiles = scanEcsUnits()
+		for mdl in pairs(hostiles) do
+			if isChristmasGiftModel(mdl, worldId) then
+				local hrp = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart or mdl:FindFirstChildWhichIsA("BasePart")
+				if hrp then return mdl, hrp, true end
+			end
+		end
+		for _, child in ipairs(workspace:GetChildren()) do
+			if child:IsA("Model") and not isChampionModel(child) and isChristmasGiftModel(child, worldId) then
+				local hum = child:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health > 0 then
+					local hrp = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart or child:FindFirstChildWhichIsA("BasePart")
+					if hrp then return child, hrp, false end
+				end
+			end
+		end
+		return nil, nil, false
+	end
+
+	function state.claimChristmasGiftsInOverworld(statusLabel)
+		local targetWorlds = getStandingChristmasGiftWorlds()
+		if next(targetWorlds) == nil then
+			state.christmasGiftArea = nil
+			return 0
+		end
+		local opened = 0
+		for worldId in pairs(targetWorlds) do
+			if not state.running or not state.autoChristmasGifts then break end
+			if state.autoWorldTravel and resolveWorldName("Current") ~= worldId then
+				if statusLabel then pcall(function() statusLabel.Text = "  Traveling to Christmas Gift (" .. tostring(worldId) .. ")..." end) end
+				ensureWorldTravel(worldId, statusLabel)
+				task.wait(0.6)
+			end
+			local giftModel, gHrp = findChristmasGiftTarget(worldId)
+			if not giftModel then
+				task.wait(0.5)
+				giftModel, gHrp = findChristmasGiftTarget(worldId)
+			end
+			if giftModel and gHrp then
+				local startAt = os.clock()
+				while state.running and state.autoChristmasGifts and (os.clock() - startAt) < 25 do
+					local stillWorlds = getStandingChristmasGiftWorlds()
+					if next(stillWorlds) ~= nil and not stillWorlds[worldId] then break end
+					if not giftModel.Parent then break end
+					local hum = giftModel:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health <= 0 then break end
+					local _, _, hrp = getCharacterParts()
+					gHrp = giftModel:FindFirstChild("HumanoidRootPart") or giftModel.PrimaryPart or giftModel:FindFirstChildWhichIsA("BasePart")
+					if not hrp or not gHrp then break end
+					if statusLabel then pcall(function() statusLabel.Text = "  Collecting Christmas Gift (" .. tostring(worldId) .. ")..." end) end
+					local dist = (hrp.Position - gHrp.Position).Magnitude
+					if dist > (state.engageRange or 18) then
+						moveToCFrame(hrp, CFrame.lookAt(gHrp.Position + Vector3.new(0, 0, state.offsetZ or 6), gHrp.Position), false)
+					else
+						cancelActiveTween()
+						engageEnemyModel(giftModel, gHrp)
+						if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then
+							state.lastAbilityTime = os.clock()
+							useChampionAbilities()
+						end
+					end
+					task.wait(0.25)
+				end
+				cancelActiveTween()
+				opened = opened + 1
+				if state.restoreIdentity then state.restoreIdentity() end
+			end
+		end
+		state.christmasGiftArea = nil
+		return opened
+	end
 end
 
 local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
@@ -4931,7 +5007,7 @@ function state.mainStep()
 						end
 					end)
 				end
-				if allowOther and state.autoChristmasGifts and not state.isDoingBossRun and not state.isDoingQuestAction and (state.christmasGiftArea or (os.clock() - (state.lastChristmasGiftCheck or 0)) >= 15) then
+				if allowOther and state.autoChristmasGifts and not state.isDoingBossRun and not state.isDoingQuestAction and (state.christmasGiftArea or (os.clock() - (state.lastChristmasGiftCheck or 0)) >= 3) then
 					state.lastChristmasGiftCheck = os.clock()
 					state.claimChristmasGiftsInOverworld(statusBadge)
 				end
