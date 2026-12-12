@@ -271,6 +271,7 @@ local state = {
 	selectedMerchants = { GoldMerchant=false, RaidMerchant=false, TowerMerchant=false },
 	selectedMerchantItems = {}, merchantItemQtys = {}, lastMerchantCheck = 0,
 	autoClaimRewards = false,
+	autoChristmasGifts = false, lastChristmasGiftCheck = 0, christmasGiftArea = nil,
 	rewardSources = { daily_bonus=true, holiday_calendar=true, milestones=true, season_pass=true, countdown_pack=true, free_store=true, discoveries=true, gifts=false },
 	lastRewardCheck = 0,
 	autoSummon = false, summonBanner = "alien", summonCount = 10, summonBooster = "none", summonDelay = 0.1,
@@ -318,7 +319,7 @@ local PERSIST_KEYS = {
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
-	"autoClaimRewards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
+	"autoClaimRewards","autoChristmasGifts","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitPool","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
 	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
@@ -741,6 +742,40 @@ local function isChestEligible(chestInst, allowKeyChests)
 		end
 	end
 	return true, chestId, (keyId ~= nil)
+end
+
+function state.claimChristmasGiftsInOverworld(statusLabel)
+	local net = ReplicatedStorage:FindFirstChild("Network")
+	local openRemote = net and net:FindFirstChild("OpenChest")
+	if not openRemote then return 0 end
+	if state.christmasGiftArea and state.autoWorldTravel then
+		ensureWorldTravel(state.christmasGiftArea, statusLabel)
+		task.wait(0.45)
+	end
+	local opened, seenInst = 0, {}
+	local function tryOpenGift(inst)
+		if not inst or seenInst[inst] or not inst.Parent then return end
+		seenInst[inst] = true
+		local ok, cid = isChestEligible(inst, false)
+		local isGift = inst:HasTag("ChristmasGift") or tostring(cid or ""):lower():find("christmas") or tostring(cid or ""):lower():find("gift") or inst.Name:lower():find("gift")
+		if not isGift then return end
+		if not ok and not cid then cid = inst:GetAttribute("ChestId") end
+		local _, _, hrp = getCharacterParts()
+		local pos = findInstancePosition(inst)
+		if hrp and pos then
+			if statusLabel then pcall(function() statusLabel.Text = "  Opening Christmas Gift..." end) end
+			if (hrp.Position - pos).Magnitude > 14 then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.1) end
+			for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
+			if cid then pcall(function() openRemote:FireServer(cid) end) end
+			opened = opened + 1
+			task.wait(0.25)
+			if state.restoreIdentity then state.restoreIdentity() end
+		end
+	end
+	for _, inst in ipairs(CollectionService:GetTagged("Chest")) do tryOpenGift(inst) end
+	for _, inst in ipairs(CollectionService:GetTagged("ChristmasGift")) do tryOpenGift(inst) end
+	state.christmasGiftArea = nil
+	return opened
 end
 
 local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
@@ -4067,7 +4102,8 @@ do
 	createToggleRow(rwL, "Auto Claim Rewards", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.autoClaimRewards, THEME.green, function(v) state.autoClaimRewards=v end)
 	createDropdown({ parent=rwL, title="Sources", pos=UDim2.fromOffset(8,48), size=UDim2.new(1,-16,0,30), multi=true, setTable=state.rewardSources, getItems=function() return CHOICES.REWARD_SOURCE end, getDisplayText=function() local c=0 for _,v in pairs(state.rewardSources) do if v then c=c+1 end end return c.." enabled" end })
 	createPrimaryButton(rwL, "Claim All Selected Now", UDim2.fromOffset(8,86), UDim2.new(1,-16,0,32), THEME.accent, function() task.spawn(runAutoClaimRewards, statusBadge, true) end)
-	mkLbl(rwL, UDim2.fromOffset(10,126), UDim2.new(1,-20,0,110), "Daily Bonus, Milestones, Season Pass, Countdown Pack, Free Store Claims, Discoveries & Optional Gifts (off by default to protect F2P status).", THEME.muted, 11, true)
+	createToggleRow(rwL, "Auto Collect Christmas Gifts (30m)", UDim2.fromOffset(8,124), UDim2.new(1,-16,0,30), state.autoChristmasGifts, THEME.amber, function(v) state.autoChristmasGifts=v if v then state.lastChristmasGiftCheck=0 end end)
+	mkLbl(rwL, UDim2.fromOffset(10,160), UDim2.new(1,-20,0,96), "Daily Bonus, Holiday Calendar, Milestones, Season Pass, Countdown Pack, Free Store Claims, Discoveries & Christmas Gifts.", THEME.muted, 11, true)
 	mkLbl(rwR, UDim2.fromOffset(10,8), UDim2.new(1,-20,0,20), "Code Redeemer (Single or Batch):", THEME.text, 11, false, Enum.Font.GothamBold)
 	local codeBox = Instance.new("TextBox", rwR)
 	codeBox.Position, codeBox.Size, codeBox.BackgroundColor3, codeBox.BackgroundTransparency, codeBox.TextColor3 = UDim2.fromOffset(8,32), UDim2.new(1,-16,0,130), THEME.bg, 0.34, THEME.text
@@ -4727,6 +4763,16 @@ end
 
 uiRefs.rebuildBoonListUI()
 updateLiveLabels()
+do
+	local net = ReplicatedStorage:FindFirstChild("Network")
+	local cgEv = net and net:FindFirstChild("ChristmasGifts_Appeared")
+	if cgEv and cgEv:IsA("RemoteEvent") then
+		table.insert(state.connections, cgEv.OnClientEvent:Connect(function(areaId)
+			state.christmasGiftArea = areaId
+			state.lastChristmasGiftCheck = 0
+		end))
+	end
+end
 
 -- Fast Loop
 function state.fastStep()
@@ -4794,6 +4840,10 @@ function state.mainStep()
 							uiRefs.raidCooldownLbl.TextColor3 = THEME.muted
 						end
 					end)
+				end
+				if allowOther and state.autoChristmasGifts and not state.isDoingBossRun and not state.isDoingQuestAction and (state.christmasGiftArea or (os.clock() - (state.lastChristmasGiftCheck or 0)) >= 15) then
+					state.lastChristmasGiftCheck = os.clock()
+					state.claimChristmasGiftsInOverworld(statusBadge)
 				end
 				if allowOther and state.autoOpenChests and not state.isDoingBossRun and not state.isDoingQuestAction and (os.clock() - state.lastChestCheck) >= 2.5 then
 					state.lastChestCheck = os.clock() openEligibleChests(resolveWorldName(state.farmWorld), state.openKeyChests, statusBadge)
