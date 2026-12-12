@@ -315,7 +315,7 @@ local state = {
 	unitSelectedUid = nil, unitFeedFruit = "auto", unitBulkRarities = { Common=true, Rare=true }, unitShinyGuard = true,
 	autoStatReroll = false, statLocks = {}, statTargetGrade = "S", lastStatTime = 0,
 	autoEquipBestBase = false, lastEquipCheck = 0,
-	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true, raidSafeWeepingBud = false, lastBudRetreatAt = 0,
+	autoRaid = false, raidBaseId = "marines", raidTier = 1, raidAutoStart = true, raidAutoEngage = true, raidSafeWeepingBud = false, lastBudRetreatAt = 0,
 	raidChestSwapTeam = false, raidLootTeamSlot = 2, _raidPrevTeamSlot = nil,
 	raidPriority = {}, raidSelectedMaps = {}, raidNoOfferedMatch = false,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
@@ -494,26 +494,18 @@ function state.getOfferedRaidCandidates()
 	local candidates, added = {}, {}
 	local function addIfValid(bId)
 		local isEvent = RaidRunConfig and RaidRunConfig.isEventBase and RaidRunConfig.isEventBase(bId)
-		if bId and not added[bId] and (isEvent or not hasOffered or offeredSet[bId]) then
+		if bId and bId ~= "" and bId ~= "offered" and not added[bId] and (isEvent or not hasOffered or offeredSet[bId]) then
 			added[bId] = true
 			table.insert(candidates, bId)
 		end
 	end
-
-	if state.raidBaseId == "offered" then
-		for _, bId in ipairs(state.raidPriority) do
-			if state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
-		end
-		return candidates, true
-	elseif state.raidBaseId and state.raidBaseId ~= "" then
+	if state.raidBaseId and state.raidBaseId ~= "" and state.raidBaseId ~= "offered" then
 		addIfValid(state.raidBaseId)
-		for _, bId in ipairs(state.raidPriority) do
-			if state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
-		end
-		return candidates, (#candidates == 0)
 	end
-	table.insert(candidates, "marines")
-	return candidates, false
+	for _, bId in ipairs(state.raidPriority) do
+		if state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
+	end
+	return candidates, (#candidates == 0)
 end
 
 state.syncRaidMapSettings()
@@ -2931,14 +2923,14 @@ end
 
 -- Raids, Boons, Stages, Return Server
 local function getRaidChoices()
-	local out = { { label = "Today's Offered (Auto)", value = "offered" } }
+	local out = {}
 	if RaidRunConfig and RaidRunConfig.getBaseIds then
 		local ok, ids = pcall(RaidRunConfig.getBaseIds)
 		if ok and type(ids) == "table" then
 			for _, id in ipairs(ids) do local b = RaidRunConfig.getBase and RaidRunConfig.getBase(id) table.insert(out, { label = (b and b.displayName) or id, value = id }) end
 		end
 	end
-	if #out <= 1 then
+	if #out == 0 then
 		for _, fb in ipairs(CHOICES.FALLBACK_RAIDS) do table.insert(out, fb) end
 	end
 	return out
@@ -3534,7 +3526,7 @@ function state.checkRaidWaitFromReasons(reasons, curLob)
 			local timeStr = (timeTbl and tostring(timeTbl.time or "")) or ""
 			local txt = type(r) == "string" and r or (type(r) == "table" and tostring(r.template or r.text or r.message or "")) or ""
 			local low = txt:lower()
-			if low:find("raid ready in") or low:find("refills in") or low:find("cooldown") then isWait = true end
+			if low:find("raid ready in") or low:find("refills in") or low:find("cooldown") or low:find("unlocks in") then isWait = true end
 			if isWait then
 				local src = (timeStr ~= "" and timeStr) or txt
 				local h, m, s = src:match("(%d+):(%d+):(%d+)")
@@ -4433,7 +4425,7 @@ do
 
 	local rL, rR = createCard(rV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(rV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	createStateButton(rL, "Auto Raid", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoRaid")
-	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,44), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() if state.raidBaseId=="offered" then return "Offered (Map Priority)" end local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(state.raidBaseId) if b and b.displayName then return b.displayName end for _,fb in ipairs(CHOICES.FALLBACK_RAIDS) do if fb.value==state.raidBaseId then return fb.label end end return state.raidBaseId end })
+	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,44), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() local bid = (state.raidBaseId == "offered" or not state.raidBaseId or state.raidBaseId == "") and "marines" or state.raidBaseId local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(bid) if b and b.displayName then return b.displayName end for _,fb in ipairs(CHOICES.FALLBACK_RAIDS) do if fb.value==bid then return fb.label end end return bid end })
 	createDropdown({ parent=rL, title="Tier", pos=UDim2.fromOffset(8,76), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidTier", getItems=getRaidTierChoices, getDisplayText=function() return state.raidTier==0 and "Intro (0)" or ("Tier "..state.raidTier) end })
 	createToggleRow(rL, "Farm Other on Raid Wait", UDim2.fromOffset(8,108), UDim2.new(1,-16,0,28), state.raidWaitFallbackFarm, THEME.amber, function(v) state.raidWaitFallbackFarm=v end)
 	uiRefs.raidCooldownLbl = mkLbl(rL, UDim2.fromOffset(10,138), UDim2.new(1,-20,0,20), "Raid Status: Ready", THEME.muted, 11, false, Enum.Font.GothamSemibold)
@@ -5098,17 +5090,21 @@ local lastUiRefresh = 0
 function state.mainStep()
 	if not state.running then return end
 	if state.restoreIdentity then state.restoreIdentity() end
-	if (os.clock() - lastUiRefresh) >= 1.2 then lastUiRefresh = os.clock() updateLiveLabels() end
+	if (os.clock() - lastUiRefresh) >= 1.2 then lastUiRefresh = os.clock() local okU, errU = xpcall(updateLiveLabels, debug.traceback) if not okU then warn("[ACX UI]", errU) end end
 	if state.webhookEnabled and not state.webhookSending and type(state.webhookUrl) == "string" and state.webhookUrl:match("^https?://") and (os.time() - (tonumber(state.lastWebhookUnix) or 0)) >= (state.webhookInterval or 300) then
 		state.lastWebhookUnix = os.time()
 		task.spawn(function() state.sendDiscordWebhook(false) end)
 	end
 	if state.autoClaimFinishedQuests and (os.clock() - state.lastClaimQuestCheck) >= 2.0 then
 		state.lastClaimQuestCheck = os.clock()
-		autoClaimFinishedQuestsAction()
+		local okQ, errQ = xpcall(autoClaimFinishedQuestsAction, debug.traceback)
+		if not okQ then warn("[ACX QuestClaim]", errQ) end
 	end
 	local gm = workspace:GetAttribute("GamemodeId") or "overworld"
-	if state.autoRaid or state.autoStage or state.autoTower or (state.fullAutoQuest and state.includeStageQuests) then stepAutoRaidAndStage(statusBadge) end
+	if state.autoRaid or state.autoStage or state.autoTower or (state.fullAutoQuest and state.includeStageQuests) then
+		local okR, errR = xpcall(function() stepAutoRaidAndStage(statusBadge) end, debug.traceback)
+		if not okR then warn("[ACX RaidStep]", errR) end
+	end
 	if not state.running then return end
 	if state.restoreIdentity then state.restoreIdentity() end
 			if gm == "overworld" then
