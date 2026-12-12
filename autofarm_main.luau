@@ -475,7 +475,10 @@ function state.syncRaidMapSettings()
 			seen[id] = true
 			table.insert(clean, id)
 		end
-		if state.raidSelectedMaps[id] == nil then state.raidSelectedMaps[id] = true end
+		if state.raidSelectedMaps[id] == nil then
+			local isEv = RaidRunConfig and RaidRunConfig.isEventBase and RaidRunConfig.isEventBase(id)
+			state.raidSelectedMaps[id] = not isEv
+		end
 	end
 	state.raidPriority = clean
 end
@@ -499,11 +502,15 @@ function state.getOfferedRaidCandidates()
 			table.insert(candidates, bId)
 		end
 	end
+	local selectedIsEvent = state.raidBaseId and state.raidBaseId ~= "" and RaidRunConfig and RaidRunConfig.isEventBase and RaidRunConfig.isEventBase(state.raidBaseId)
 	if state.raidBaseId and state.raidBaseId ~= "" and state.raidBaseId ~= "offered" then
 		addIfValid(state.raidBaseId)
 	end
-	for _, bId in ipairs(state.raidPriority) do
-		if state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
+	if not selectedIsEvent then
+		for _, bId in ipairs(state.raidPriority) do
+			local isEv = RaidRunConfig and RaidRunConfig.isEventBase and RaidRunConfig.isEventBase(bId)
+			if not isEv and state.raidSelectedMaps[bId] ~= false then addIfValid(bId) end
+		end
 	end
 	return candidates, (#candidates == 0)
 end
