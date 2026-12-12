@@ -316,6 +316,7 @@ local state = {
 	autoStatReroll = false, statLocks = {}, statTargetGrade = "S", lastStatTime = 0,
 	autoEquipBestBase = false, lastEquipCheck = 0,
 	autoRaid = false, raidBaseId = "offered", raidTier = 1, raidAutoStart = true, raidAutoEngage = true, raidSafeWeepingBud = false, lastBudRetreatAt = 0,
+	raidChestSwapTeam = false, raidLootTeamSlot = 2, _raidPrevTeamSlot = nil,
 	raidPriority = {}, raidSelectedMaps = {}, raidNoOfferedMatch = false,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
 	lastRaidAction = 0, lastIntermissionVoted = "", raidCooldownEnd = 0, raidCooldownUnixEnd = 0, raidWaitFallbackFarm = true, raidWaitWarped = false,
@@ -356,7 +357,7 @@ local PERSIST_KEYS = {
 	"autoClaimRewards","autoChristmasGifts","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitPool","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
-	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
+	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidChestSwapTeam","raidLootTeamSlot","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
 	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","savedServerIsPrivate","preRunPlaceId","preRunJobId","preRunIsPrivate","pendingPostRunReturn",
@@ -802,116 +803,6 @@ local function isChestEligible(chestInst, allowKeyChests)
 	return true, chestId, (keyId ~= nil)
 end
 
-do
-	local function getStandingChristmasGiftWorlds()
-		local worlds = {}
-		local ok, standing = pcall(function()
-			local clientFolder = ReplicatedStorage:FindFirstChild("Client")
-			local services = clientFolder and clientFolder:FindFirstChild("services")
-			local cgsMod = services and services:FindFirstChild("ClientChristmasGiftState")
-			local pkgs = ReplicatedStorage:FindFirstChild("Packages")
-			local fusionMod = pkgs and pkgs:FindFirstChild("Fusion")
-			if not cgsMod or not fusionMod then return nil end
-			local cgs = require(cgsMod)
-			local fusion = require(fusionMod)
-			if cgs and cgs.Standing and fusion and fusion.peek then
-				return fusion.peek(cgs.Standing)
-			end
-			return nil
-		end)
-		if ok and type(standing) == "table" and type(standing.unclaimed) == "table" then
-			for worldId, active in pairs(standing.unclaimed) do
-				if active then worlds[worldId] = true end
-			end
-		end
-		if type(state.christmasGiftArea) == "string" and state.christmasGiftArea ~= "" then
-			worlds[state.christmasGiftArea] = true
-		end
-		return worlds
-	end
-
-	local function isChristmasGiftModel(inst, worldId)
-		if not inst or not inst.Parent then return false end
-		if worldId and not isModelInWorld(inst, worldId) then return false end
-		local n = inst.Name:lower()
-		local cid = tostring(inst:GetAttribute("CharacterId") or ""):lower()
-		return n:find("christmas_gift") ~= nil or n:find("christmas gift") ~= nil or cid:find("christmas_gift") ~= nil or inst:HasTag("ChristmasGift")
-	end
-
-	local function findChristmasGiftTarget(worldId)
-		local hostiles = scanEcsUnits()
-		for mdl in pairs(hostiles) do
-			if isChristmasGiftModel(mdl, worldId) then
-				local hrp = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart or mdl:FindFirstChildWhichIsA("BasePart")
-				if hrp then return mdl, hrp, true end
-			end
-		end
-		for _, child in ipairs(workspace:GetChildren()) do
-			if child:IsA("Model") and not isChampionModel(child) and isChristmasGiftModel(child, worldId) then
-				local hum = child:FindFirstChildOfClass("Humanoid")
-				if not hum or hum.Health > 0 then
-					local hrp = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart or child:FindFirstChildWhichIsA("BasePart")
-					if hrp then return child, hrp, false end
-				end
-			end
-		end
-		return nil, nil, false
-	end
-
-	function state.claimChristmasGiftsInOverworld(statusLabel)
-		local targetWorlds = getStandingChristmasGiftWorlds()
-		if next(targetWorlds) == nil then
-			state.christmasGiftArea = nil
-			return 0
-		end
-		local opened = 0
-		for worldId in pairs(targetWorlds) do
-			if not state.running or not state.autoChristmasGifts then break end
-			if state.autoWorldTravel and resolveWorldName("Current") ~= worldId then
-				if statusLabel then pcall(function() statusLabel.Text = "  Traveling to Christmas Gift (" .. tostring(worldId) .. ")..." end) end
-				ensureWorldTravel(worldId, statusLabel)
-				task.wait(0.6)
-			end
-			local giftModel, gHrp = findChristmasGiftTarget(worldId)
-			if not giftModel then
-				task.wait(0.5)
-				giftModel, gHrp = findChristmasGiftTarget(worldId)
-			end
-			if giftModel and gHrp then
-				local startAt = os.clock()
-				while state.running and state.autoChristmasGifts and (os.clock() - startAt) < 25 do
-					local stillWorlds = getStandingChristmasGiftWorlds()
-					if next(stillWorlds) ~= nil and not stillWorlds[worldId] then break end
-					if not giftModel.Parent then break end
-					local hum = giftModel:FindFirstChildOfClass("Humanoid")
-					if hum and hum.Health <= 0 then break end
-					local _, _, hrp = getCharacterParts()
-					gHrp = giftModel:FindFirstChild("HumanoidRootPart") or giftModel.PrimaryPart or giftModel:FindFirstChildWhichIsA("BasePart")
-					if not hrp or not gHrp then break end
-					if statusLabel then pcall(function() statusLabel.Text = "  Collecting Christmas Gift (" .. tostring(worldId) .. ")..." end) end
-					local dist = (hrp.Position - gHrp.Position).Magnitude
-					if dist > (state.engageRange or 18) then
-						moveToCFrame(hrp, CFrame.lookAt(gHrp.Position + Vector3.new(0, 0, state.offsetZ or 6), gHrp.Position), false)
-					else
-						cancelActiveTween()
-						engageEnemyModel(giftModel, gHrp)
-						if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then
-							state.lastAbilityTime = os.clock()
-							useChampionAbilities()
-						end
-					end
-					task.wait(0.25)
-				end
-				cancelActiveTween()
-				opened = opened + 1
-				if state.restoreIdentity then state.restoreIdentity() end
-			end
-		end
-		state.christmasGiftArea = nil
-		return opened
-	end
-end
-
 local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
 	local net = ReplicatedStorage:FindFirstChild("Network")
 	local openRemote = net and net:FindFirstChild("OpenChest")
@@ -936,6 +827,57 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
 		end
 	end
 	return opened
+end
+
+function state.hasEligibleChest(worldFilter, allowKeyChests)
+	for _, inst in ipairs(CollectionService:GetTagged("Chest")) do
+		if (not worldFilter or worldFilter == "All" or isModelInWorld(inst, worldFilter)) then
+			if isChestEligible(inst, allowKeyChests) then return true end
+		end
+	end
+	return false
+end
+
+function state.getActiveTeamSlot()
+	local snap = getDataSnapshot()
+	if not snap then return 1 end
+	local stMod = safeRequire(ReplicatedStorage:FindFirstChild("Shared") and ReplicatedStorage.Shared:FindFirstChild("SavedTeams"))
+	if stMod and stMod.active then
+		local ok, idx = pcall(stMod.active, snap.SavedTeams, snap.ActiveTeam, snap.Champions or {}, snap.EquipSlots or 5, snap.EquippedChampions or {})
+		if ok and type(idx) == "number" and idx >= 1 and idx <= 5 then return idx end
+	end
+	local act = tonumber(snap.ActiveTeam)
+	if act and act >= 1 and act <= 5 then return act end
+	return 1
+end
+
+function state.switchToTeamSlot(slotIdx)
+	local idx = tonumber(slotIdx)
+	if not idx or idx < 1 or idx > 5 then return false end
+	local net = ReplicatedStorage:FindFirstChild("Network")
+	local sw = net and net:FindFirstChild("SwitchTeam")
+	if not sw then return false end
+	pcall(function() sw:FireServer(idx) end)
+	return true
+end
+
+function state.getTeamSlotChoices()
+	local snap = getDataSnapshot()
+	local st = (snap and type(snap.SavedTeams) == "table") and snap.SavedTeams or {}
+	local act = state.getActiveTeamSlot()
+	local out = {}
+	for i = 1, 5 do
+		local label = "Team " .. tostring(i)
+		if i == act then
+			label = label .. " (Active)"
+		else
+			local arr = st[tostring(i)] or st[i]
+			local cnt = type(arr) == "table" and #arr or 0
+			label = label .. (cnt > 0 and (" (" .. cnt .. " units)") or " (Empty)")
+		end
+		table.insert(out, { label = label, value = i })
+	end
+	return out
 end
 
 -- Champions, Summon, Traits, Units
@@ -2422,6 +2364,162 @@ local function useChampionAbilities()
 	end
 end
 
+do
+	local function getStandingChristmasGiftWorlds()
+		local worlds = {}
+		local ok, standing = pcall(function()
+			local clientFolder = ReplicatedStorage:FindFirstChild("Client")
+			local services = clientFolder and clientFolder:FindFirstChild("services")
+			local cgsMod = services and services:FindFirstChild("ClientChristmasGiftState")
+			local pkgs = ReplicatedStorage:FindFirstChild("Packages")
+			local fusionMod = pkgs and pkgs:FindFirstChild("Fusion")
+			if not cgsMod or not fusionMod then return nil end
+			local cgs = require(cgsMod)
+			local fusion = require(fusionMod)
+			if cgs and cgs.Standing and fusion and fusion.peek then
+				return fusion.peek(cgs.Standing)
+			end
+			return nil
+		end)
+		if ok and type(standing) == "table" and type(standing.unclaimed) == "table" then
+			for worldId, active in pairs(standing.unclaimed) do
+				if active then worlds[worldId] = true end
+			end
+		end
+		if type(state.christmasGiftArea) == "string" and state.christmasGiftArea ~= "" then
+			worlds[state.christmasGiftArea] = true
+		end
+		return worlds
+	end
+
+	local function isChristmasGiftModel(inst, worldId)
+		if not inst or not inst.Parent then return false end
+		if worldId and not isModelInWorld(inst, worldId) then return false end
+		local n = inst.Name:lower()
+		local cid = tostring(inst:GetAttribute("CharacterId") or ""):lower()
+		return n:find("christmas_gift") ~= nil or n:find("christmas gift") ~= nil or cid:find("christmas_gift") ~= nil or inst:HasTag("ChristmasGift")
+	end
+
+	local function findChristmasGiftCampPos(worldId)
+		for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+			if m:IsA("BasePart") then
+				local cid = tostring(m:GetAttribute("CampId") or ""):lower()
+				local mn = m.Name:lower()
+				if (cid == "christmas-gift" or cid:find("christmas") or mn:find("christmas%-gift") or mn:find("christmas_gift")) and isModelInWorld(m, worldId) then
+					return m.Position
+				end
+			end
+		end
+		local maps = workspace:FindFirstChild("Maps")
+		local wm = maps and worldId and maps:FindFirstChild(worldId)
+		if wm then
+			for _, d in ipairs(wm:GetChildren()) do
+				if d:IsA("BasePart") then
+					local cid = tostring(d:GetAttribute("CampId") or ""):lower()
+					local dn = d.Name:lower()
+					if cid == "christmas-gift" or dn:find("christmas%-gift") or dn:find("christmas_gift") then
+						return d.Position
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function findChristmasGiftTarget(worldId, campPos)
+		local hostiles = scanEcsUnits()
+		for mdl in pairs(hostiles) do
+			if isChristmasGiftModel(mdl, worldId) then
+				local hrp = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart or mdl:FindFirstChildWhichIsA("BasePart")
+				if hrp then return mdl, hrp, true end
+			end
+		end
+		if campPos then
+			for mdl in pairs(hostiles) do
+				local hrp = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart or mdl:FindFirstChildWhichIsA("BasePart")
+				if hrp and (hrp.Position - campPos).Magnitude <= 25 then
+					return mdl, hrp, true
+				end
+			end
+		end
+		for _, child in ipairs(workspace:GetChildren()) do
+			if child:IsA("Model") and not isChampionModel(child) and isChristmasGiftModel(child, worldId) then
+				local hum = child:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health > 0 then
+					local hrp = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart or child:FindFirstChildWhichIsA("BasePart")
+					if hrp then return child, hrp, false end
+				end
+			end
+		end
+		return nil, nil, false
+	end
+
+	function state.claimChristmasGiftsInOverworld(statusLabel)
+		local targetWorlds = getStandingChristmasGiftWorlds()
+		if next(targetWorlds) == nil then
+			state.christmasGiftArea = nil
+			return 0
+		end
+		local opened = 0
+		for worldId in pairs(targetWorlds) do
+			if not state.running or not state.autoChristmasGifts then break end
+			if state.autoWorldTravel and resolveWorldName("Current") ~= worldId then
+				if statusLabel then pcall(function() statusLabel.Text = "  Traveling to Christmas Gift (" .. tostring(worldId) .. ")..." end) end
+				ensureWorldTravel(worldId, statusLabel)
+				task.wait(0.8)
+			end
+			local campPos = findChristmasGiftCampPos(worldId)
+			local giftModel, gHrp = findChristmasGiftTarget(worldId, campPos)
+			if not giftModel and campPos then
+				local _, _, hrp = getCharacterParts()
+				if hrp then
+					if statusLabel then pcall(function() statusLabel.Text = "  Moving to Christmas Gift camp (" .. tostring(worldId) .. ")..." end) end
+					moveToCFrame(hrp, CFrame.new(campPos + Vector3.new(0, 0, 6)), true)
+					for _ = 1, 8 do
+						task.wait(0.3)
+						giftModel, gHrp = findChristmasGiftTarget(worldId, campPos)
+						if giftModel then break end
+					end
+				end
+			elseif not giftModel then
+				task.wait(0.5)
+				giftModel, gHrp = findChristmasGiftTarget(worldId, campPos)
+			end
+			if giftModel and gHrp then
+				local startAt = os.clock()
+				while state.running and state.autoChristmasGifts and (os.clock() - startAt) < 25 do
+					local stillWorlds = getStandingChristmasGiftWorlds()
+					if next(stillWorlds) ~= nil and not stillWorlds[worldId] then break end
+					if not giftModel.Parent then break end
+					local hum = giftModel:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health <= 0 then break end
+					local _, _, hrp = getCharacterParts()
+					gHrp = giftModel:FindFirstChild("HumanoidRootPart") or giftModel.PrimaryPart or giftModel:FindFirstChildWhichIsA("BasePart")
+					if not hrp or not gHrp then break end
+					if statusLabel then pcall(function() statusLabel.Text = "  Collecting Christmas Gift (" .. tostring(worldId) .. ")..." end) end
+					local dist = (hrp.Position - gHrp.Position).Magnitude
+					if dist > (state.engageRange or 18) then
+						moveToCFrame(hrp, CFrame.lookAt(gHrp.Position + Vector3.new(0, 0, state.offsetZ or 6), gHrp.Position), false)
+					else
+						cancelActiveTween()
+						engageEnemyModel(giftModel, gHrp)
+						if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then
+							state.lastAbilityTime = os.clock()
+							useChampionAbilities()
+						end
+					end
+					task.wait(0.25)
+				end
+				cancelActiveTween()
+				opened = opened + 1
+				if state.restoreIdentity then state.restoreIdentity() end
+			end
+		end
+		state.christmasGiftArea = nil
+		return opened
+	end
+end
+
 local function scanQuestNPCs(mapFilter)
 	local maps = workspace:FindFirstChild("Maps")
 	if not maps then return {} end
@@ -3510,10 +3608,34 @@ local function stepAutoRaidAndStage(statusLabel)
 	if gm == "stage" then
 		if not state.pendingPostRunReturn then state.pendingPostRunReturn = true saveConfig() end
 	end
+	if gm ~= "raid" and state._raidPrevTeamSlot then
+		state.switchToTeamSlot(state._raidPrevTeamSlot)
+		state._raidPrevTeamSlot = nil
+	end
 	if gm == "raid" and state.autoRaid then
 		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
 			state.lastChestCheck = os.clock()
-			openEligibleChests("All", state.openKeyChests, statusLabel)
+			if state.raidChestSwapTeam and state.hasEligibleChest("All", state.openKeyChests) then
+				local targetSlot = tonumber(state.raidLootTeamSlot) or 2
+				local prevSlot = state.getActiveTeamSlot()
+				if prevSlot and prevSlot ~= targetSlot then
+					state._raidPrevTeamSlot = prevSlot
+					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Switching to Loot Team #" .. tostring(targetSlot) .. "..." end) end
+					state.switchToTeamSlot(targetSlot)
+					task.wait(0.45)
+					if state.restoreIdentity then state.restoreIdentity() end
+				end
+				openEligibleChests("All", state.openKeyChests, statusLabel)
+				if state._raidPrevTeamSlot then
+					task.wait(0.25)
+					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Restoring Team #" .. tostring(state._raidPrevTeamSlot) .. "..." end) end
+					state.switchToTeamSlot(state._raidPrevTeamSlot)
+					state._raidPrevTeamSlot = nil
+					if state.restoreIdentity then state.restoreIdentity() end
+				end
+			else
+				openEligibleChests("All", state.openKeyChests, statusLabel)
+			end
 		end
 		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
 		if handleRaidIntermission(statusLabel) then return end
@@ -4348,6 +4470,8 @@ do
 	createToggleRow(rR, "Auto Open Raid Chests", UDim2.fromOffset(8,152), UDim2.new(1,-16,0,30), state.autoOpenChests, THEME.green, function(v) state.autoOpenChests=v state.autoOpenChest=v end)
 	createToggleRow(rR, "Open Big / Key Chests", UDim2.fromOffset(8,188), UDim2.new(1,-16,0,30), state.openKeyChests, THEME.amber, function(v) state.openKeyChests=v end)
 	createToggleRow(rR, "Safe Weeping Bud (Kite)", UDim2.fromOffset(8,224), UDim2.new(1,-16,0,30), state.raidSafeWeepingBud, THEME.amber, function(v) state.raidSafeWeepingBud=v end)
+	createToggleRow(rR, "Swap Loot Team for Chests", UDim2.fromOffset(8,260), UDim2.new(1,-16,0,30), state.raidChestSwapTeam, THEME.amber, function(v) state.raidChestSwapTeam=v end)
+	createDropdown({ parent=rR, title="Loot Team", pos=UDim2.fromOffset(8,296), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidLootTeamSlot", getItems=state.getTeamSlotChoices, getDisplayText=function() return "Team " .. tostring(state.raidLootTeamSlot or 2) end })
 
 	local boonsCard = createCard(bV, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0))
 	mkLbl(boonsCard, UDim2.fromOffset(10,6), UDim2.new(0.65,0,0,22), "Drag rows (or ^/v) to rank Boon Priority (#1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
