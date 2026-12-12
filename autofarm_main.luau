@@ -32,7 +32,17 @@ end
 local function safeRequire(inst)
 	if not inst then return nil end
 	local ok, res = pcall(require, inst)
-	return ok and res or nil
+	if ok and res ~= nil then return res end
+	local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
+	local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+	if type(setId) == "function" then
+		local okG, prevId = pcall(getId)
+		pcall(setId, 2)
+		local ok2, res2 = pcall(require, inst)
+		if okG and type(prevId) == "number" then pcall(setId, prevId) end
+		if ok2 and res2 ~= nil then return res2 end
+	end
+	return nil
 end
 
 local Shared, Config, Client = ReplicatedStorage:FindFirstChild("Shared"), ReplicatedStorage:FindFirstChild("Config"), ReplicatedStorage:FindFirstChild("Client")
@@ -125,11 +135,21 @@ local function isChampionModel(model)
 end
 
 local function getDataSnapshot()
-	if not ClientDataService or not ClientDataService.GetStore then return nil end
-	local ok, store = pcall(ClientDataService.GetStore)
-	if not ok or not store then return nil end
-	local okG, snap = pcall(function() return store:get() end)
-	return okG and snap or nil
+	if ClientDataService and ClientDataService.GetStore then
+		local ok, store = pcall(ClientDataService.GetStore)
+		if ok and store then
+			local okG, snap = pcall(function() return store:get() end)
+			if okG and snap then return snap end
+		end
+	end
+	if type(getgc) == "function" then
+		for _, v in ipairs(getgc(true)) do
+			if type(v) == "table" and type(rawget(v, "Champions")) == "table" and type(rawget(v, "Items")) == "table" and rawget(v, "EquippedChampions") ~= nil then
+				return v
+			end
+		end
+	end
+	return nil
 end
 
 local function getDefaultBoonPriority()
