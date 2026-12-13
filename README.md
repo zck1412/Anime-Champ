@@ -5,11 +5,12 @@ Automation & QoL hub for **Anime Champions X** (100% F2P-safe, no tester remotes
 ## Quick Start
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/autofarm_main.luau"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau"))()
 ```
 
 ## Files
-- `autofarm_main.luau` — Main hub script (Auto Farm, Full Auto Quest, Auto Raid/Stage, Summon, Free Rewards, Anti-AFK).
+- `loader.luau` — Official Key System loader (Platoboost) + Hub launcher.
+- `autofarm_main.luau` — Main hub payload (requires `loader.luau`; direct execution redirects to `loader.luau`).
 - `config.example.json` — Clean sample configuration (the script automatically creates `ACXStudio/config.json` in your executor workspace on first run).
 
 ## Notes
