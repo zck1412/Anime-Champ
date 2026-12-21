@@ -241,6 +241,54 @@ local function getDefaultBoonPriority()
 	return order
 end
 
+local function getBestBoonPriority()
+	local order = {
+		"giant_slayer", "overload", "elemental_fury", "killer_instinct", "double_dose",
+		"no_respite", "quickcast", "deadeye", "finisher", "shatter", "behind_the_shield",
+		"showdown", "brace", "second_wind", "overtime", "mend", "triage", "hold_the_line",
+		"grievous_wounds",
+	}
+	local seen = {}
+	for _, id in ipairs(order) do seen[id] = true end
+	if RaidRunConfig and RaidRunConfig.getBoonIds then
+		local ok, ids = pcall(RaidRunConfig.getBoonIds)
+		if ok and type(ids) == "table" then
+			for _, id in ipairs(ids) do
+				if not seen[id] then
+					table.insert(order, id)
+					seen[id] = true
+				end
+			end
+		end
+	end
+	return order
+end
+
+local function getChoiceId(choice)
+	if type(choice) == "table" then
+		return choice.id or choice.boonId or choice.cardId or choice.value or choice.key or choice.name
+	end
+	return choice
+end
+
+local function normalizeBoonId(choice)
+	local raw = getChoiceId(choice)
+	if raw == nil then return nil end
+	local text = tostring(raw)
+	local lowText = string.lower(text)
+	if RaidRunConfig and RaidRunConfig.getBoonIds and RaidRunConfig.getBoon then
+		local ok, ids = pcall(RaidRunConfig.getBoonIds)
+		if ok and type(ids) == "table" then
+			for _, id in ipairs(ids) do
+				if lowText == string.lower(tostring(id)) then return id end
+				local okB, def = pcall(RaidRunConfig.getBoon, id)
+				if okB and type(def) == "table" and lowText == string.lower(tostring(def.name or "")) then return id end
+			end
+		end
+	end
+	return text
+end
+
 local CHOICES = {
 	RANGE = { {label="Unlimited",value=0}, {label="Nearest 50",value=50}, {label="Nearest 100",value=100}, {label="Nearest 250",value=250}, {label="Nearest 500",value=500} },
 	MOVE = { {label="Tween (Smooth)",value="Tween"}, {label="Instant TP",value="Instant"} },
@@ -376,7 +424,7 @@ local state = {
 	unitSelectedUid = nil, unitFeedFruit = "auto", unitBulkRarities = { Common=true, Rare=true }, unitShinyGuard = true,
 	autoStatReroll = false, statLocks = {}, statTargetGrade = "S", lastStatTime = 0,
 	autoEquipBestBase = false, lastEquipCheck = 0,
-	autoRaid = false, raidBaseId = "marines", raidTier = 1, raidAutoStart = true, raidAutoEngage = true, raidSafeWeepingBud = false, lastBudRetreatAt = 0,
+	autoRaid = false, raidBaseId = "marines", raidTier = 1, raidAutoStart = true, raidAutoEngage = true, raidSafeWeepingBud = false, raidPrioritizeGemChest = true, raidAutoNextTier = false, lastBudRetreatAt = 0,
 	raidChestSwapTeam = false, raidLootTeamSlot = 2, _raidPrevTeamSlot = nil,
 	raidPriority = {}, raidSelectedMaps = {}, raidNoOfferedMatch = false,
 	autoVoteBoons = true, autoReadyNextStage = true, boonPriority = getDefaultBoonPriority(),
@@ -391,10 +439,11 @@ local state = {
 		autoFarm = "Auto Farm",
 	},
 	autoTower = false, towerId = "infinite", towerAutoStart = true, towerAutoEngage = true, towerAutoClaim = true,
-	towerSwitchTeam = false, towerTeamSlot = 1, _towerPrevTeamSlot = nil,
+	towerSwitchTeam = false, towerTeamSlot = 1, towerTeamSlots = { [1] = true }, towerTeamIdx = 1, _towerPrevTeamSlot = nil,
 	pendingTowerResult = nil, lastTowerAction = 0,
+	raidAutoBestBoons = true,
 	defenseAutoStart = true, defenseAutoWave = true, defenseAutoRetry = true,
-	defensePrioritizeGemChest = true, defenseAutoPostGuards = true, defenseAutoPickCards = true,
+	defensePrioritizeGemChest = true, defenseAutoPostGuards = true, defenseAutoPickCards = true, defenseAutoBestCards = true,
 	_defenseRunId = nil, _defenseReserves = {}, _defensePosts = {}, _defenseAssignAt = {}, _defensePickAt = 0,
 	autoStage = false, stageMissionId = "alien_rescue", stageAutoStart = true, stageAutoEngage = true,
 	autoSkipCutscenes = true, afterMatchVote = "retry", lastCutsceneSkip = 0,
@@ -419,11 +468,11 @@ local PERSIST_KEYS = {
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
-	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
+	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitPool","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
-	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidChestSwapTeam","raidLootTeamSlot","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","autoReadyNextStage","boonPriority","antiAfk",
-	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim","towerSwitchTeam","towerTeamSlot",
+	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPrioritizeGemChest","raidAutoNextTier","raidChestSwapTeam","raidLootTeamSlot","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","raidAutoBestBoons","autoReadyNextStage","boonPriority","antiAfk",
+	"autoTower","towerId","towerAutoStart","towerAutoEngage","towerAutoClaim","towerSwitchTeam","towerTeamSlot","towerTeamSlots",
 	"autoStage","stageMissionId","stageAutoStart","stageAutoEngage","autoSkipCutscenes","afterMatchVote",
 	"returnServerMode","savedServerPlaceId","savedServerJobId","savedServerIsPrivate","preRunPlaceId","preRunJobId","preRunIsPrivate","pendingPostRunReturn",
 	"autoReturnPostRun","autoExecuteOnTeleport","afkBlackScreen","afkSessionSeconds","afkEarnedGems","afkEarnedGold","afkEarnedMedals","afkLastGems","afkLastGold","afkLastMedals","webhookEnabled","webhookRaidDrops","webhookUrl","webhookInterval","lastWebhookUnix",
@@ -479,6 +528,18 @@ function state._applyConfigTable(dec)
 			state[slotKey] = fixed
 		end
 	end
+	local towerSlots = {}
+	if type(state.towerTeamSlots) == "table" then
+		for k, v in pairs(state.towerTeamSlots) do
+			local n = tonumber(k)
+			if n and n >= 1 and n <= 5 and v == true then towerSlots[n] = true end
+		end
+	end
+	local towerFallback = tonumber(state.towerTeamSlot) or 1
+	if towerFallback < 1 or towerFallback > 5 then towerFallback = 1 end
+	if next(towerSlots) == nil then towerSlots[towerFallback] = true end
+	state.towerTeamSlots = towerSlots
+	state.towerTeamSlot = towerFallback
 	if type(state.boonPriority) ~= "table" or #state.boonPriority == 0 then state.boonPriority = getDefaultBoonPriority() end
 	if state.syncRaidMapSettings then state.syncRaidMapSettings() end
 	return true
@@ -868,7 +929,33 @@ local function isChestEligible(chestInst, allowKeyChests)
 	return true, chestId, (keyId ~= nil)
 end
 
-local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
+local function isGemChest(chestInst, chestId)
+	if not chestInst then return false end
+	if chestInst:GetAttribute("IsGemChest") == true or chestInst:GetAttribute("GemChest") == true then return true end
+	local haystack = string.lower(table.concat({
+		tostring(chestInst.Name or ""),
+		tostring(chestId or ""),
+		tostring(chestInst:GetAttribute("ChestType") or ""),
+		tostring(chestInst:GetAttribute("ChestKind") or ""),
+		tostring(chestInst:GetAttribute("RewardType") or ""),
+		tostring(chestInst:GetAttribute("RewardId") or ""),
+		tostring(chestInst:GetAttribute("ItemId") or ""),
+	}, " "))
+	if haystack:find("gem") or haystack:find("crystal") then return true end
+	for _, tag in ipairs(CollectionService:GetTags(chestInst)) do
+		local lowTag = string.lower(tostring(tag))
+		if lowTag:find("gem") or lowTag:find("crystal") then return true end
+	end
+	for _, descendant in ipairs(chestInst:GetDescendants()) do
+		for key, value in pairs(descendant:GetAttributes()) do
+			local lowKey, lowValue = string.lower(tostring(key)), string.lower(tostring(value))
+			if lowKey:find("gem") or lowKey:find("crystal") or lowValue:find("gem") or lowValue:find("crystal") then return true end
+		end
+	end
+	return false
+end
+
+local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemOnly)
 	local net = ReplicatedStorage:FindFirstChild("Network")
 	local openRemote = net and net:FindFirstChild("OpenChest")
 	if not openRemote then return 0 end
@@ -877,10 +964,8 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
 		if (not worldFilter or worldFilter == "All" or isModelInWorld(inst, worldFilter)) then
 			local ok, cid, isKey = isChestEligible(inst, allowKeyChests)
 			if ok then
-				local lowN = (inst.Name or ""):lower()
-				local lowC = tostring(cid):lower()
-				local isGem = lowN:find("gem") ~= nil or lowC:find("gem") ~= nil or inst:GetAttribute("IsGemChest") == true
-				table.insert(eligible, { inst = inst, cid = cid, isKey = isKey, isGem = isGem })
+				local isGem = isGemChest(inst, cid)
+				if not gemOnly or isGem then table.insert(eligible, { inst = inst, cid = cid, isKey = isKey, isGem = isGem }) end
 			end
 		end
 	end
@@ -904,6 +989,16 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel)
 		end
 	end
 	return opened
+end
+
+function state.hasEligibleGemChest(worldFilter, allowKeyChests)
+	for _, inst in ipairs(CollectionService:GetTagged("Chest")) do
+		if (not worldFilter or worldFilter == "All" or isModelInWorld(inst, worldFilter)) then
+			local ok, cid = isChestEligible(inst, allowKeyChests)
+			if ok and isGemChest(inst, cid) then return true end
+		end
+	end
+	return false
 end
 
 function state.hasEligibleChest(worldFilter, allowKeyChests)
@@ -3050,9 +3145,31 @@ local function getRaidChoices()
 	return out
 end
 
+function state.getHighestRaidTier()
+	local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
+	if not (Fu and Fu.peek and ClientDataService and ClientDataService.Fusion and ClientDataService.Fusion.HighestRaidTier) then return nil end
+	local ok, value = pcall(Fu.peek, ClientDataService.Fusion.HighestRaidTier)
+	local tier = ok and tonumber(value) or nil
+	return tier and math.max(0, math.floor(tier)) or nil
+end
+
+function state.getRaidMaxTier(includeNext)
+	local highest = state.getHighestRaidTier()
+	local selected = tonumber(state.raidTier) or 1
+	local maxTier = math.max(15, selected, highest or 0)
+	if includeNext or state.raidAutoNextTier then maxTier = math.max(maxTier, (highest or selected) + 1) end
+	return maxTier
+end
+
 local function getRaidTierChoices()
 	local out = { { label = "Intro (Tier 0)", value = 0 } }
-	for i = 1, 15 do table.insert(out, { label = "Tier " .. i, value = i }) end
+	local highest = state.getHighestRaidTier and state.getHighestRaidTier() or nil
+	local maxTier = state.getRaidMaxTier and state.getRaidMaxTier(true) or math.max(15, tonumber(state.raidTier) or 1)
+	for i = 1, maxTier do
+		local label = "Tier " .. i
+		if highest and i == highest + 1 then label = label .. " (Next)" end
+		table.insert(out, { label = label, value = i })
+	end
 	return out
 end
 
@@ -3367,10 +3484,11 @@ local function handleRaidIntermission(statusLabel)
 	local cards = data.cards or data.options or data.choices or {}
 	if not alreadyVoted and state.autoVoteBoons and #cards > 0 then
 		local bestCid, bestRk, rankMap = nil, math.huge, {}
-		for i, id in ipairs(state.boonPriority) do rankMap[id] = i end
+		local boonOrder = state.raidAutoBestBoons and getBestBoonPriority() or state.boonPriority
+		for i, id in ipairs(boonOrder) do rankMap[string.lower(tostring(id))] = i end
 		for _, c in ipairs(cards) do
-			local cid = type(c) == "table" and (c.id or c.boonId or c.cardId) or c
-			local rk = rankMap[cid] or 999
+			local cid = normalizeBoonId(c)
+			local rk = rankMap[string.lower(tostring(cid))] or 999
 			if rk < bestRk then bestRk = rk bestCid = cid end
 		end
 		if bestCid and net and net:FindFirstChild("Raid_VoteCard") then
@@ -3415,6 +3533,7 @@ local function skipStageCutscenesStep()
 end
 
 local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
+	local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
 	local visible = false
 	for _, g in ipairs(PlayerGui:GetChildren()) do
 		if g:IsA("ScreenGui") and g.Enabled and g.Name:lower():find("matchresult") then
@@ -3446,6 +3565,27 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		if okO and ongoing then state.matchResultSeenAt = 0 return false end
 	end
 	if (state.matchResultSeenAt or 0) == 0 then state.matchResultSeenAt = os.clock() end
+	if state.raidAutoNextTier and (workspace:GetAttribute("GamemodeId") or "") == "raid" and state._raidNextTierAppliedAt ~= state.matchResultSeenAt then
+		local outcome = nil
+		if ClientMatchResultsService and ClientMatchResultsService.Outcome and Fu and Fu.peek then
+			local okOutcome, value = pcall(Fu.peek, ClientMatchResultsService.Outcome)
+			if okOutcome then
+				if type(value) == "table" then outcome = value.outcome or value.result or value.status or value.kind or value[1]
+				else outcome = value end
+			end
+		end
+		local outcomeText = string.lower(tostring(outcome or ""))
+		if outcome == true or outcomeText:find("win") or outcomeText:find("victory") or outcomeText:find("clear") or outcomeText:find("success") then
+			local nextTier = (tonumber(state.raidTier) or 0) + 1
+			local maxTier = state.getRaidMaxTier and state.getRaidMaxTier(true) or nextTier
+			if nextTier <= maxTier then
+				state.raidTier = nextTier
+				state._raidNextTierAppliedAt = state.matchResultSeenAt
+				saveConfig()
+				if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Next Tier selected: " .. tostring(nextTier) end) end
+			end
+		end
+	end
 	local waitSec = tonumber(postWaitSec) or 0
 	if waitSec > 0 and (os.clock() - state.matchResultSeenAt) < waitSec then
 		if statusLabel then
@@ -3757,6 +3897,12 @@ local function stepAutoRaidAndStage(statusLabel)
 	if gm == "raid" and state.autoRaid then
 		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
 			state.lastChestCheck = os.clock()
+			local function openRaidChests()
+				if state.raidPrioritizeGemChest and state.hasEligibleGemChest("All", state.openKeyChests) then
+					return openEligibleChests("All", state.openKeyChests, statusLabel, true)
+				end
+				return openEligibleChests("All", state.openKeyChests, statusLabel)
+			end
 			if state.raidChestSwapTeam and state.hasEligibleChest("All", state.openKeyChests) then
 				if workspace:GetAttribute("RunOver") ~= true then
 					if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Waiting for RunOver before Loot Team swap..." end) end
@@ -3777,11 +3923,15 @@ local function stepAutoRaidAndStage(statusLabel)
 					end
 					if state.restoreIdentity then state.restoreIdentity() end
 				end
-				openEligibleChests("All", state.openKeyChests, statusLabel)
+				openRaidChests()
 				if state.openKeyChests then
 					task.wait(0.35)
 					if state.hasEligibleChest("All", true) then
-						openEligibleChests("All", true, statusLabel)
+						if state.raidPrioritizeGemChest and state.hasEligibleGemChest("All", true) then
+							openEligibleChests("All", true, statusLabel, true)
+						else
+							openEligibleChests("All", true, statusLabel)
+						end
 					end
 				end
 				if state._raidPrevTeamSlot then
@@ -3796,16 +3946,20 @@ local function stepAutoRaidAndStage(statusLabel)
 					if state.restoreIdentity then state.restoreIdentity() end
 				end
 			else
-				openEligibleChests("All", state.openKeyChests, statusLabel)
+				openRaidChests()
 				if state.openKeyChests then
 					task.wait(0.35)
 					if state.hasEligibleChest("All", true) then
-						openEligibleChests("All", true, statusLabel)
+						if state.raidPrioritizeGemChest and state.hasEligibleGemChest("All", true) then
+							openEligibleChests("All", true, statusLabel, true)
+						else
+							openEligibleChests("All", true, statusLabel)
+						end
 					end
 				end
 			end
 		end
-		local raidVote = (state.afterMatchVote == "next") and "next" or "retry"
+		local raidVote = (state.raidAutoNextTier or state.afterMatchVote == "next") and "next" or "retry"
 		if handleRaidIntermission(statusLabel) then return end
 		if handleMatchResultsVote(statusLabel, raidVote, 5) then return end
 		state.raidCooldownEnd = 0
@@ -3845,6 +3999,24 @@ local function stepAutoRaidAndStage(statusLabel)
 		end
 		return
 	end
+	local function getSelectedTowerTeams()
+		local list, normalized = {}, {}
+		if type(state.towerTeamSlots) == "table" then
+			for key, selected in pairs(state.towerTeamSlots) do
+				local i = tonumber(key)
+				if selected == true and i and i >= 1 and i <= 5 then normalized[i] = true end
+			end
+		end
+		state.towerTeamSlots = normalized
+		for i = 1, 5 do if normalized[i] then table.insert(list, i) end end
+		if #list == 0 then
+			local fallback = tonumber(state.towerTeamSlot) or 1
+			if fallback < 1 or fallback > 5 then fallback = 1 end
+			state.towerTeamSlots[fallback] = true
+			table.insert(list, fallback)
+		end
+		return list
+	end
 	if gm ~= "tower" and state._towerPrevTeamSlot then
 		local topNow = state.getActivePriorityTask and state.getActivePriorityTask()
 		if not (state.autoTower and state.towerSwitchTeam and state.towerId == "elemental" and topNow == "autoTower") then
@@ -3854,7 +4026,9 @@ local function stepAutoRaidAndStage(statusLabel)
 	end
 	if gm == "tower" and state.autoTower then
 		if state.towerSwitchTeam and (state.towerId == "elemental" or workspace:GetAttribute("TowerId") == "elemental") then
-			local targetSlot = tonumber(state.towerTeamSlot) or 1
+			local teams = getSelectedTowerTeams()
+			local idx = ((state.towerTeamIdx or 1) - 1) % #teams + 1
+			local targetSlot = teams[idx]
 			local curSlot = state.getActiveTeamSlot()
 			if curSlot and curSlot ~= targetSlot then
 				state._towerPrevTeamSlot = state._towerPrevTeamSlot or curSlot
@@ -4015,7 +4189,9 @@ local function stepAutoRaidAndStage(statusLabel)
 				state.lastTowerAction = os.clock()
 				state.pendingTowerResult = nil
 				if state.towerSwitchTeam and state.towerId == "elemental" then
-					local targetSlot = tonumber(state.towerTeamSlot) or 1
+					local teams = getSelectedTowerTeams()
+					local idx = ((state.towerTeamIdx or 1) - 1) % #teams + 1
+					local targetSlot = teams[idx]
 					local curSlot = state.getActiveTeamSlot()
 					if curSlot and curSlot ~= targetSlot then
 						state._towerPrevTeamSlot = state._towerPrevTeamSlot or curSlot
@@ -4030,7 +4206,10 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				recordPreRunServer()
 				if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Starting " .. tostring(state.towerId) end) end
-				pcall(function() ts:InvokeServer(state.towerId) end)
+				local okStart = pcall(function() ts:InvokeServer(state.towerId) end)
+				if okStart and state.towerSwitchTeam and state.towerId == "elemental" then
+					state.towerTeamIdx = (idx % #teams) + 1
+				end
 				if state.restoreIdentity then state.restoreIdentity() end
 			end
 		end
@@ -4653,7 +4832,8 @@ do
 	createStateButton(rL, "Auto Raid", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoRaid")
 	createDropdown({ parent=rL, title="Raid", pos=UDim2.fromOffset(8,44), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidBaseId", getItems=getRaidChoices, getDisplayText=function() local bid = state.raidBaseId if not bid or bid == "" or bid == "offered" then return "Offered (Use Priority)" end local b=RaidRunConfig and RaidRunConfig.getBase and RaidRunConfig.getBase(bid) if b and b.displayName then return b.displayName end for _,fb in ipairs(CHOICES.FALLBACK_RAIDS) do if fb.value==bid then return fb.label end end return bid end })
 	createDropdown({ parent=rL, title="Tier", pos=UDim2.fromOffset(8,76), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidTier", getItems=getRaidTierChoices, getDisplayText=function() return state.raidTier==0 and "Intro (0)" or ("Tier "..state.raidTier) end })
-	createToggleRow(rL, "Farm Other on Raid Wait", UDim2.fromOffset(8,108), UDim2.new(1,-16,0,28), state.raidWaitFallbackFarm, THEME.amber, function(v) state.raidWaitFallbackFarm=v end)
+	createToggleRow(rL, "Farm Other on Wait", UDim2.fromOffset(8,108), UDim2.new(0.5,-12,0,28), state.raidWaitFallbackFarm, THEME.amber, function(v) state.raidWaitFallbackFarm=v end)
+	createToggleRow(rL, "Auto Next Tier", UDim2.new(0.5,4,0,108), UDim2.new(0.5,-12,0,28), state.raidAutoNextTier, THEME.purple, function(v) state.raidAutoNextTier=v end)
 	uiRefs.raidCooldownLbl = mkLbl(rL, UDim2.fromOffset(10,138), UDim2.new(1,-20,0,20), "Raid Status: Ready", THEME.muted, 11, false, Enum.Font.GothamSemibold)
 	mkLbl(rL, UDim2.fromOffset(10,160), UDim2.new(1,-20,0,16), "Map Priority (Toggle & Drag):", THEME.muted, 10, false, Enum.Font.GothamSemibold)
 	local raidMapScroll = Instance.new("ScrollingFrame", rL)
@@ -4732,6 +4912,8 @@ do
 	createToggleRow(rR, "Safe Weeping Bud (Kite)", UDim2.fromOffset(8,224), UDim2.new(1,-16,0,30), state.raidSafeWeepingBud, THEME.amber, function(v) state.raidSafeWeepingBud=v end)
 	createToggleRow(rR, "Swap Loot Team for Chests", UDim2.fromOffset(8,260), UDim2.new(1,-16,0,30), state.raidChestSwapTeam, THEME.amber, function(v) state.raidChestSwapTeam=v end)
 	createDropdown({ parent=rR, title="Loot Team", pos=UDim2.fromOffset(8,296), size=UDim2.new(1,-16,0,28), multi=false, stateKey="raidLootTeamSlot", getItems=state.getTeamSlotChoices, getDisplayText=function() return "Team " .. tostring(state.raidLootTeamSlot or 2) end })
+	createToggleRow(rR, "Prioritize Gem Chests", UDim2.fromOffset(8,330), UDim2.new(0.5,-12,0,28), state.raidPrioritizeGemChest, THEME.amber, function(v) state.raidPrioritizeGemChest=v end)
+	createToggleRow(rR, "Auto Best Boons", UDim2.new(0.5,4,0,330), UDim2.new(0.5,-12,0,28), state.raidAutoBestBoons, THEME.purple, function(v) state.raidAutoBestBoons=v end)
 
 	local boonsCard = createCard(bV, UDim2.fromOffset(0,0), UDim2.new(1,0,1,0))
 	mkLbl(boonsCard, UDim2.fromOffset(10,6), UDim2.new(0.65,0,0,22), "Drag rows (or ^/v) to rank Boon Priority (#1 = Top)", THEME.muted, 11, false, Enum.Font.GothamSemibold)
@@ -4780,8 +4962,8 @@ do
 		createToggleRow(twR, "Auto-Start Tower", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.towerAutoStart, THEME.green, function(v) state.towerAutoStart=v end)
 		createToggleRow(twR, "Auto-Engage Waves & TP", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.towerAutoEngage, THEME.green, function(v) state.towerAutoEngage=v end)
 		createToggleRow(twR, "Auto-Claim On Result", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.towerAutoClaim, THEME.green, function(v) state.towerAutoClaim=v end)
-		createToggleRow(twR, "Switch Team (Elemental)", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.towerSwitchTeam, THEME.amber, function(v) state.towerSwitchTeam=v end)
-		createDropdown({ parent=twR, title="Elemental Team", pos=UDim2.fromOffset(8,152), size=UDim2.new(1,-16,0,28), multi=false, stateKey="towerTeamSlot", getItems=state.getTeamSlotChoices, getDisplayText=function() return "Team " .. tostring(state.towerTeamSlot or 1) end })
+		createToggleRow(twR, "Switch Teams (Elemental)", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.towerSwitchTeam, THEME.amber, function(v) state.towerSwitchTeam=v end)
+		createDropdown({ parent=twR, title="Elemental Teams (choose 3)", pos=UDim2.fromOffset(8,152), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.towerTeamSlots, getItems=state.getTeamSlotChoices, getDisplayText=function() local s={} for i=1,5 do if state.towerTeamSlots and state.towerTeamSlots[i] then table.insert(s, tostring(i)) end end return #s==0 and "None" or ("Teams: "..table.concat(s, ", ")) end })
 	end
 
 	do
@@ -4817,7 +4999,8 @@ do
 	createToggleRow(defR, "Prioritize Gem Chest", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.defensePrioritizeGemChest, THEME.amber, function(v) state.defensePrioritizeGemChest=v end)
 	createToggleRow(defR, "Auto Post Guard Every Lane", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.defenseAutoPostGuards, THEME.green, function(v) state.defenseAutoPostGuards=v end)
 	createToggleRow(defR, "Auto Pick Cards / Boons", UDim2.fromOffset(8,80), UDim2.new(1,-16,0,30), state.defenseAutoPickCards, THEME.purple, function(v) state.defenseAutoPickCards=v end)
-	mkLbl(defR, UDim2.fromOffset(10,118), UDim2.new(1,-20,0,84), "Defense Automation:\n• Gem chests are opened first before wave mobs.\n• Guards are assigned across Left, Center & Right lanes.\n• Cards prioritize +1 Guard until all lanes are covered.", THEME.muted, 11, true)
+	createToggleRow(defR, "Auto Choose Best Cards", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.defenseAutoBestCards, THEME.purple, function(v) state.defenseAutoBestCards=v end)
+	mkLbl(defR, UDim2.fromOffset(10,154), UDim2.new(1,-20,0,84), "Defense Automation:\n• Gem chests are opened first before wave mobs.\n• Guards are assigned across Left, Center & Right lanes.\n• Best Cards: +1 Guard (until 3 lanes) -> Might -> Frenzy -> Finisher.", THEME.muted, 11, true)
 end
 
 -- 9. CONFIG PAGE
@@ -5433,15 +5616,30 @@ do
 		if type(offer) ~= "table" or offer.chosen or type(offer.choices) ~= "table" or #offer.choices == 0 then
 			return false
 		end
-		local prio = state.defenseAutoPostGuards
-			and { "reinforcements", "might", "frenzy", "finisher" }
-			or { "might", "frenzy", "finisher", "reinforcements" }
-		local chosen = offer.choices[1]
-		for _, want in ipairs(prio) do
-			if table.find(offer.choices, want) then
-				chosen = want
-				break
+		local prio = { "might", "frenzy", "finisher", "reinforcements" }
+		if state.defenseAutoBestCards then
+			local postedCount = 0
+			for _ in pairs(state._defensePosts or {}) do postedCount = postedCount + 1 end
+			local capacity = 2
+			local DefenseBoons = safeRequire(Config and Config:FindFirstChild("DefenseMode") and Config.DefenseMode:FindFirstChild("Boons"))
+			local taken = (Fu and Fu.peek and uig and uig.DefenseCardsTaken) and Fu.peek(uig.DefenseCardsTaken) or {}
+			if DefenseBoons and DefenseBoons.capacity then
+				local okCapacity, value = pcall(DefenseBoons.capacity, taken)
+				if okCapacity and tonumber(value) then capacity = tonumber(value) end
 			end
+			if state.defenseAutoPostGuards and postedCount < math.min(capacity, 3) then
+				prio = { "reinforcements", "might", "frenzy", "finisher" }
+			end
+		end
+		local choiceById = {}
+		for _, choice in ipairs(offer.choices) do
+			local choiceId = getChoiceId(choice)
+			if choiceId ~= nil then choiceById[string.lower(tostring(choiceId))] = choiceId end
+		end
+		local chosen = getChoiceId(offer.choices[1])
+		for _, want in ipairs(prio) do
+			local candidate = choiceById[string.lower(want)]
+			if candidate then chosen = candidate break end
 		end
 		if chosen and offer.runId and offer.wave then
 			state._defensePickAt = os.clock()
@@ -5510,8 +5708,8 @@ do
 			if state.defenseAutoRetry and handleMatchResultsVote(statusBadge, "retry", 5) then return end
 			pickDefenseCardStep()
 			postDefenseGuardsStep()
-			if state.defensePrioritizeGemChest and state.hasEligibleChest("All", state.openKeyChests) then
-				openEligibleChests("All", state.openKeyChests, statusBadge)
+			if state.defensePrioritizeGemChest and state.hasEligibleGemChest("All", state.openKeyChests) then
+				openEligibleChests("All", state.openKeyChests, statusBadge, true)
 				return
 			end
 			if state.defenseAutoWave and (os.clock() - (state.lastWaveRequest or 0)) >= 5 then
