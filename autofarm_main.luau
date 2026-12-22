@@ -1,6 +1,6 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
-local SCRIPT_VERSION = "v1.0.4"
+local SCRIPT_VERSION = "v1.0.5"
 local RAID_TIER_MENU_FLOOR = 30
 
 local Players = game:GetService("Players")

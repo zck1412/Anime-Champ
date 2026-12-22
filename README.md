@@ -5,7 +5,7 @@ Automation & QoL hub for **Anime Champions X** (100% F2P-safe, no tester remotes
 ## Quick Start
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau?v=9b15b62"))()
 ```
 
 ## Files
@@ -17,4 +17,4 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/r
 - Anti-AFK is enabled by default (`antiAfk = true`).
 - Always keep `ACXStudio/config.json` out of public commits so personal server/session IDs are never leaked.
 
-The current payload version is `v1.0.4`. The public loadstring tracks the `main` branch through `loader.luau`.
+The current payload version is `v1.0.5`. The public loadstring tracks the `main` branch through `loader.luau`.
