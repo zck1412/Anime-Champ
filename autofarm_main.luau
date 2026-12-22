@@ -1,5 +1,8 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
+local SCRIPT_VERSION = "v1.0.4"
+local RAID_TIER_MENU_FLOOR = 30
+
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -307,6 +310,7 @@ local CHOICES = {
 	STAT_NAMES = { {label="Strength",value="strength"}, {label="Spirit",value="spirit"}, {label="Vitality",value="vitality"} },
 	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Holiday Calendar",value="holiday_calendar"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
 	AFTER_MATCH_VOTE = { {label="Retry",value="retry"}, {label="Next",value="next"}, {label="Return to Lobby",value="lobby"} },
+	DEFENSE_BOSS_STOP_WAVE = { {label="Disabled",value=0}, {label="Wave 25",value=25}, {label="Wave 30",value=30} },
 	RETURN_SERVER_MODE = { {label="Lobby (Normal)",value="lobby"}, {label="Emptiest Public Server",value="emptiest"}, {label="Previous Server Before Run",value="previous"}, {label="Saved Private Server",value="saved"} },
 	UI_SCALE = { {label="Auto (Fit Screen)",value=0}, {label="50%",value=0.5}, {label="65%",value=0.65}, {label="75%",value=0.75}, {label="85%",value=0.85}, {label="100% (Default)",value=1.0}, {label="115%",value=1.15}, {label="125%",value=1.25} },
 	SLOT_KEYCODES = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine, Enum.KeyCode.Zero },
@@ -442,7 +446,7 @@ local state = {
 	towerSwitchTeam = false, towerTeamSlot = 1, towerTeamSlots = { [1] = true }, towerTeamIdx = 1, _towerPrevTeamSlot = nil,
 	pendingTowerResult = nil, lastTowerAction = 0,
 	raidAutoBestBoons = true,
-	defenseAutoStart = true, defenseAutoWave = true, defenseAutoRetry = true,
+	defenseAutoStart = true, defenseAutoWave = true, defenseAutoRetry = true, defenseStopBossWave = 0,
 	defensePrioritizeGemChest = true, defenseAutoPostGuards = true, defenseAutoPickCards = true, defenseAutoBestCards = true,
 	_defenseRunId = nil, _defenseReserves = {}, _defensePosts = {}, _defenseAssignAt = {}, _defensePickAt = 0,
 	autoStage = false, stageMissionId = "alien_rescue", stageAutoStart = true, stageAutoEngage = true,
@@ -468,7 +472,7 @@ local PERSIST_KEYS = {
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
-	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
+	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defenseStopBossWave","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitPool","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
 	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPrioritizeGemChest","raidAutoNextTier","raidChestSwapTeam","raidLootTeamSlot","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","raidAutoBestBoons","autoReadyNextStage","boonPriority","antiAfk",
@@ -540,6 +544,9 @@ function state._applyConfigTable(dec)
 	if next(towerSlots) == nil then towerSlots[towerFallback] = true end
 	state.towerTeamSlots = towerSlots
 	state.towerTeamSlot = towerFallback
+	local stopBossWave = tonumber(state.defenseStopBossWave) or 0
+	if stopBossWave ~= 25 and stopBossWave ~= 30 then stopBossWave = 0 end
+	state.defenseStopBossWave = stopBossWave
 	if type(state.boonPriority) ~= "table" or #state.boonPriority == 0 then state.boonPriority = getDefaultBoonPriority() end
 	if state.syncRaidMapSettings then state.syncRaidMapSettings() end
 	return true
@@ -824,6 +831,51 @@ local function findInstancePosition(inst)
 	return p and p.Position or nil
 end
 
+local function findChestPosition(inst, originPos)
+	if not inst then return nil end
+	local bestPos, bestDist
+	for _, prompt in ipairs(inst:GetDescendants()) do
+		if prompt:IsA("ProximityPrompt") and prompt.Enabled then
+			local promptPos = getPromptPosition(prompt)
+			if promptPos then
+				local dist = originPos and (promptPos - originPos).Magnitude or 0
+				if not bestPos or not bestDist or dist < bestDist then
+					bestPos, bestDist = promptPos, dist
+				end
+			end
+		end
+	end
+	if bestPos then return bestPos end
+	if inst:IsA("BasePart") then return inst.Position end
+	if inst:IsA("Model") and inst.PrimaryPart then return inst.PrimaryPart.Position end
+	local part = inst:FindFirstChildWhichIsA("BasePart", true)
+	if part then return part.Position end
+	if inst:IsA("Model") then return inst:GetPivot().Position end
+	return nil
+end
+
+local function isLargeChest(chestInst, chestId, isKey)
+	if isKey then return true end
+	local values = {
+		tostring(chestInst and chestInst.Name or ""),
+		tostring(chestId or ""),
+	}
+	if chestInst then
+		for _, key in ipairs({ "ChestSize", "ChestType", "ChestKind", "ChestTier", "Size", "Tier" }) do
+			table.insert(values, tostring(chestInst:GetAttribute(key) or ""))
+		end
+		for _, descendant in ipairs(chestInst:GetDescendants()) do
+			table.insert(values, tostring(descendant.Name or ""))
+			for key, value in pairs(descendant:GetAttributes()) do
+				table.insert(values, tostring(key))
+				table.insert(values, tostring(value))
+			end
+		end
+	end
+	local text = string.lower(table.concat(values, " "))
+	return text:find("large", 1, true) ~= nil or text:find("big", 1, true) ~= nil
+end
+
 local function worldOfInstance(inst)
 	local maps = workspace:FindFirstChild("Maps")
 	if not maps or not inst then return nil end
@@ -965,20 +1017,37 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemO
 			local ok, cid, isKey = isChestEligible(inst, allowKeyChests)
 			if ok then
 				local isGem = isGemChest(inst, cid)
-				if not gemOnly or isGem then table.insert(eligible, { inst = inst, cid = cid, isKey = isKey, isGem = isGem }) end
+				if not gemOnly or isGem then
+					local _, _, scanHrp = getCharacterParts()
+					local scanOrigin = scanHrp and scanHrp.Position or nil
+					local chestPos = findChestPosition(inst, scanOrigin)
+					table.insert(eligible, {
+						inst = inst,
+						cid = cid,
+						isKey = isKey,
+						isGem = isGem,
+						isLarge = isLargeChest(inst, cid, isKey),
+						position = chestPos,
+						distance = scanOrigin and chestPos and (chestPos - scanOrigin).Magnitude or math.huge,
+					})
+				end
 			end
 		end
 	end
 	table.sort(eligible, function(a, b)
 		if a.isGem ~= b.isGem then return a.isGem end
-		return false
+		if a.isLarge ~= b.isLarge then return not a.isLarge end
+		if a.distance ~= b.distance then return a.distance < b.distance end
+		return tostring(a.cid) < tostring(b.cid)
 	end)
 	local opened = 0
 	for _, entry in ipairs(eligible) do
 		local inst, cid, isKey = entry.inst, entry.cid, entry.isKey
 		local _, _, hrp = getCharacterParts()
-		local pos = findInstancePosition(inst)
-		if hrp and pos then
+		local stillEligible, currentCid, currentIsKey = isChestEligible(inst, allowKeyChests)
+		local pos = hrp and findChestPosition(inst, hrp.Position) or entry.position
+		if stillEligible and currentCid == cid and hrp and pos then
+			isKey = currentIsKey
 			if statusLabel then pcall(function() statusLabel.Text = string.format("  Opening %s%sChest: %s", entry.isGem and "Gem " or "", isKey and "Key " or "", tostring(cid)) end) end
 			if (hrp.Position - pos).Magnitude > 14 then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.1) end
 			for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
@@ -3145,18 +3214,45 @@ local function getRaidChoices()
 	return out
 end
 
+local function readRaidTierNumber(value, Fu)
+	if type(value) == "number" then return math.floor(value) end
+	if Fu and Fu.peek and value ~= nil then
+		local ok, peeked = pcall(Fu.peek, value)
+		if ok then
+			if type(peeked) == "number" then return math.floor(peeked) end
+			if type(peeked) == "table" then
+				for _, key in ipairs({ "highest", "highestTier", "tier", "value", "current" }) do
+					local n = tonumber(peeked[key])
+					if n then return math.floor(n) end
+				end
+			end
+		end
+	end
+	if type(value) == "table" then
+		for _, key in ipairs({ "highest", "highestTier", "tier", "value", "current" }) do
+			local n = tonumber(value[key])
+			if n then return math.floor(n) end
+		end
+	end
+	return tonumber(value) and math.floor(tonumber(value)) or nil
+end
+
 function state.getHighestRaidTier()
-	local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
-	if not (Fu and Fu.peek and ClientDataService and ClientDataService.Fusion and ClientDataService.Fusion.HighestRaidTier) then return nil end
-	local ok, value = pcall(Fu.peek, ClientDataService.Fusion.HighestRaidTier)
-	local tier = ok and tonumber(value) or nil
-	return tier and math.max(0, math.floor(tier)) or nil
+	local packages = ReplicatedStorage:FindFirstChild("Packages")
+	local Fu = safeRequire(packages and packages:FindFirstChild("Fusion"))
+	if not Fu then Fu = safeRequire(ReplicatedStorage:FindFirstChild("Shared") and ReplicatedStorage.Shared:FindFirstChild("Fusion")) end
+	if not (ClientDataService and ClientDataService.Fusion) then return nil end
+	for _, key in ipairs({ "HighestRaidTier", "RaidHighestTier", "HighestTier" }) do
+		local tier = readRaidTierNumber(ClientDataService.Fusion[key], Fu)
+		if tier then return math.max(0, tier) end
+	end
+	return nil
 end
 
 function state.getRaidMaxTier(includeNext)
 	local highest = state.getHighestRaidTier()
 	local selected = tonumber(state.raidTier) or 1
-	local maxTier = math.max(15, selected, highest or 0)
+	local maxTier = math.max(RAID_TIER_MENU_FLOOR, selected, highest or 0)
 	if includeNext or state.raidAutoNextTier then maxTier = math.max(maxTier, (highest or selected) + 1) end
 	return maxTier
 end
@@ -3164,7 +3260,7 @@ end
 local function getRaidTierChoices()
 	local out = { { label = "Intro (Tier 0)", value = 0 } }
 	local highest = state.getHighestRaidTier and state.getHighestRaidTier() or nil
-	local maxTier = state.getRaidMaxTier and state.getRaidMaxTier(true) or math.max(15, tonumber(state.raidTier) or 1)
+	local maxTier = state.getRaidMaxTier and state.getRaidMaxTier(true) or math.max(RAID_TIER_MENU_FLOOR, tonumber(state.raidTier) or 1)
 	for i = 1, maxTier do
 		local label = "Tier " .. i
 		if highest and i == highest + 1 then label = label .. " (Next)" end
@@ -3454,6 +3550,35 @@ local function engageWaveEnemy(target, statusLabel, prefix)
 	if statusLabel then pcall(function() statusLabel.Text = string.format("  %s %s (%.1f)", prefix, tostring(target and target.Name or "?"), dist or 0) end) end
 end
 
+local function getDefenseWave()
+	for _, source in ipairs({ workspace, LocalPlayer }) do
+		for _, key in ipairs({ "DefenseWave", "Defense_CurrentWave", "CurrentWave", "RunWave", "Wave" }) do
+			local wave = tonumber(source:GetAttribute(key))
+			if wave then return math.floor(wave) end
+		end
+	end
+	local fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
+	local uig = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientUIService") and ClientServices.ClientUIService:FindFirstChild("UIGlobals"))
+	if fu and fu.peek and uig and uig.DefenseOffer then
+		local ok, offer = pcall(fu.peek, uig.DefenseOffer)
+		if ok and type(offer) == "table" and tonumber(offer.wave) then return math.floor(tonumber(offer.wave)) end
+	end
+	return nil
+end
+
+local function isDefenseBossTarget(target)
+	if not target then return false end
+	for _, key in ipairs({ "IsBoss", "Boss", "IsBossUnit" }) do
+		if target:GetAttribute(key) == true then return true end
+	end
+	local values = { tostring(target.Name or "") }
+	for _, key in ipairs({ "EnemyType", "UnitType", "Type", "BossId", "BossName" }) do
+		table.insert(values, tostring(target:GetAttribute(key) or ""))
+	end
+	local text = string.lower(table.concat(values, " "))
+	return text:find("boss", 1, true) ~= nil or text:find("commander", 1, true) ~= nil or text:find("guardian", 1, true) ~= nil
+end
+
 local function handleRaidIntermission(statusLabel)
 	local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
 	local UIG = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientUIService") and ClientServices.ClientUIService:FindFirstChild("UIGlobals"))
@@ -3718,8 +3843,7 @@ function state.getLiveRaidCooldownSecs(targetTier, targetBaseId)
 	if tier ~= nil and RaidRunConfig.winUsesAllowance then
 		local highestTier = nil
 		if ClientDataService.Fusion.HighestRaidTier then
-			local okH, hVal = pcall(Fu.peek, ClientDataService.Fusion.HighestRaidTier)
-			if okH then highestTier = hVal end
+			highestTier = readRaidTierNumber(ClientDataService.Fusion.HighestRaidTier, Fu)
 		end
 		local okU, usesAllow = pcall(RaidRunConfig.winUsesAllowance, tier, highestTier)
 		if okU and usesAllow == false then
@@ -4335,7 +4459,7 @@ local closeBtn = mkTrafficDot(14, THEME.red, "x")
 local minBtn = mkTrafficDot(34, THEME.amber, "-")
 local glassBtn = mkTrafficDot(54, THEME.green, "+")
 
-mkLbl(header, UDim2.fromOffset(78, 0), UDim2.fromOffset(195, 40), "Zck Hub | Anime Champions X", THEME.text, 13, false, Enum.Font.GothamBold)
+mkLbl(header, UDim2.fromOffset(78, 0), UDim2.fromOffset(195, 40), "Zck Hub | ACX " .. SCRIPT_VERSION, THEME.text, 13, false, Enum.Font.GothamBold)
 
 local statusBadge
 do
@@ -4994,7 +5118,8 @@ do
 	createToggleRow(defL, "Auto-Start Defense", UDim2.fromOffset(8,46), UDim2.new(1,-16,0,30), state.defenseAutoStart, THEME.green, function(v) state.defenseAutoStart=v end)
 	createToggleRow(defL, "Auto-Call Next Wave", UDim2.fromOffset(8,82), UDim2.new(1,-16,0,30), state.defenseAutoWave, THEME.green, function(v) state.defenseAutoWave=v end)
 	createToggleRow(defL, "Auto-Retry on Match End", UDim2.fromOffset(8,118), UDim2.new(1,-16,0,30), state.defenseAutoRetry, THEME.green, function(v) state.defenseAutoRetry=v end)
-	uiRefs.defenseStatusLbl = mkLbl(defL, UDim2.fromOffset(10,156), UDim2.new(1,-20,0,72), "Defense: Idle\nPosts: 0 | Reserves: 0", Color3.fromRGB(147,197,253), 11, true)
+	createDropdown({ parent=defL, title="Stop Hitting Boss At", pos=UDim2.fromOffset(8,154), size=UDim2.new(1,-16,0,30), multi=false, stateKey="defenseStopBossWave", getItems=function() return CHOICES.DEFENSE_BOSS_STOP_WAVE end, getDisplayText=function() return state.defenseStopBossWave == 0 and "Disabled" or ("Wave " .. tostring(state.defenseStopBossWave)) end })
+	uiRefs.defenseStatusLbl = mkLbl(defL, UDim2.fromOffset(10,190), UDim2.new(1,-20,0,58), "Defense: Idle\nPosts: 0 | Reserves: 0", Color3.fromRGB(147,197,253), 11, true)
 
 	createToggleRow(defR, "Prioritize Gem Chest", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,30), state.defensePrioritizeGemChest, THEME.amber, function(v) state.defensePrioritizeGemChest=v end)
 	createToggleRow(defR, "Auto Post Guard Every Lane", UDim2.fromOffset(8,44), UDim2.new(1,-16,0,30), state.defenseAutoPostGuards, THEME.green, function(v) state.defenseAutoPostGuards=v end)
@@ -5706,6 +5831,19 @@ do
 	function state.defenseStep()
 		if workspace:GetAttribute("GamemodeId") == "defense" then
 			if state.defenseAutoRetry and handleMatchResultsVote(statusBadge, "retry", 5) then return end
+			local _, _, hrp = getCharacterParts()
+			local target = hrp and findNearestInstanceEnemy(hrp.Position, false)
+			local stopWave = tonumber(state.defenseStopBossWave) or 0
+			local currentWave = getDefenseWave()
+			if stopWave > 0 and currentWave and currentWave >= stopWave and (not target or isDefenseBossTarget(target)) then
+				cancelActiveTween()
+				if state._defenseBossStopWave ~= currentWave then
+					state._defenseBossStopWave = currentWave
+					retreatUnits()
+				end
+				statusBadge.Text = string.format("  Defense: stopped at boss wave %d", currentWave)
+				return
+			end
 			pickDefenseCardStep()
 			postDefenseGuardsStep()
 			if state.defensePrioritizeGemChest and state.hasEligibleGemChest("All", state.openKeyChests) then
@@ -5716,8 +5854,6 @@ do
 				state.lastWaveRequest = os.clock()
 				fire("Defense_RequestNextWave")
 			end
-			local _, _, hrp = getCharacterParts()
-			local target = hrp and findNearestInstanceEnemy(hrp.Position, false)
 			if target then engageWaveEnemy(target, statusBadge, "Defense:") end
 		elseif state.defenseAutoStart and (workspace:GetAttribute("GamemodeId") or "overworld") == "overworld" and (os.clock() - (state.lastDefenseQueue or 0)) >= 20 then
 			state.lastDefenseQueue = os.clock()

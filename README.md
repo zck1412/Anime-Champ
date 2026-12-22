@@ -16,3 +16,5 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/r
 ## Notes
 - Anti-AFK is enabled by default (`antiAfk = true`).
 - Always keep `ACXStudio/config.json` out of public commits so personal server/session IDs are never leaked.
+
+The current payload version is `v1.0.4`. The public loadstring tracks the `main` branch through `loader.luau`.
