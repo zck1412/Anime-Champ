@@ -4667,22 +4667,36 @@ end
 				if world and isModelInWorld(marker, world) then camp = marker end
 			end
 		end
-		local seenGiftModels = {}
+		local seenGiftModels, propCanes = {}, {}
 		for _, enemy in ipairs(collectEnemyModels()) do
 			local kind = giftKind(enemy)
+			if not kind and storm and isModelInWorld(enemy, storm.world) then
+				local enLow = enemy.Name:lower()
+				if (enLow:find("gift") or enLow:find("present") or enLow:find("candy")) and not (enLow:find("merchant") or enLow:find("shop")) then
+					kind = enLow:find("gold") and "golden" or "storm"
+				end
+			end
 			if not kind then continue end
 			if storm and not isModelInWorld(enemy, storm.world) then continue end
+			if not isEnemyAlive(enemy) then continue end
 			if kind ~= "ordinary" then world = world or giftWorld(enemy) or (storm and storm.world) or current end
 			seenGiftModels[enemy] = true
-			table.insert(gifts, {model = enemy, kind = kind})
+			table.insert(gifts, {model = enemy, kind = kind, isEnemy = true})
 		end
 		for _, cane in ipairs(CollectionService:GetTagged(stormCfg.caneTag)) do
 			if cane and cane.Parent and not seenGiftModels[cane] then
 				if not storm or isModelInWorld(cane, storm.world) then
 					world = world or giftWorld(cane) or (storm and storm.world) or current
 					seenGiftModels[cane] = true
-					local isGold = cane:GetAttribute("Golden") == true
-					table.insert(gifts, {model = cane, kind = isGold and "golden" or "storm"})
+					camp = camp or cane
+					local hasPrompt = false
+					for _, pr in ipairs(cane:GetDescendants()) do
+						if pr:IsA("ProximityPrompt") and pr.Enabled then hasPrompt = true break end
+					end
+					if hasPrompt or isEnemyAlive(cane) then
+						local isGold = cane:GetAttribute("Golden") == true
+						table.insert(propCanes, {model = cane, kind = isGold and "golden" or "storm", isEnemy = isEnemyAlive(cane)})
+					end
 				end
 			end
 		end
@@ -4704,13 +4718,14 @@ end
 		storm.camp = camp
 		local _, _, root = getCharacterParts()
 		local best, nearest = nil, math.huge
-		for _, gift in ipairs(gifts) do
+		local pool = #gifts > 0 and gifts or propCanes
+		for _, gift in ipairs(pool) do
 			if not isModelInWorld(gift.model, storm.world) then continue end
 			if gift.kind == "golden" then
 				best = gift
 				break
 			end
-			local part = gift.model:IsA("BasePart") and gift.model or (gift.model:FindFirstChild("HumanoidRootPart") or gift.model.PrimaryPart)
+			local part = gift.model:IsA("BasePart") and gift.model or (gift.model:FindFirstChild("HumanoidRootPart") or gift.model.PrimaryPart or gift.model:FindFirstChildWhichIsA("BasePart"))
 			if part then
 				local distance = root and (root.Position - part.Position).Magnitude or 0
 				if distance < nearest then best, nearest = gift, distance end
