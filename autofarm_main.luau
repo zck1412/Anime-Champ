@@ -1,6 +1,6 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
-local SCRIPT_VERSION = "v1.0.9"
+local SCRIPT_VERSION = "v1.1.0"
 local RAID_TIER_MENU_FLOOR = 30
 
 local Players = game:GetService("Players")
@@ -7674,7 +7674,7 @@ do
 		end
 	end))
 	table.insert(state.connections, UserInputService.InputChanged:Connect(function(i)
-		if pDrag and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		if pDrag and (i.UserInputType == Enum.UserInputType.MouseMovement or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then
 			local d = i.Position - pStart
 			if d.Magnitude > 12 then pMoved = true end
 			local vp = screenGui.AbsoluteSize
@@ -7688,7 +7688,7 @@ do
 		end
 	end))
 	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i)
-		if pDrag and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+		if pDrag and (i.UserInputType == Enum.UserInputType.MouseButton1 or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then
 			pDrag = false dragInput = nil
 			if not pMoved then closeActiveDropdown() mainFrame.Visible = not mainFrame.Visible end
 		end
@@ -7702,7 +7702,7 @@ do
 		end
 	end))
 	table.insert(state.connections, UserInputService.InputChanged:Connect(function(i)
-		if dragging and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then
 			local d = i.Position - dStart
 			local vp = screenGui.AbsoluteSize
 			if vp and vp.X > 0 and vp.Y > 0 then
@@ -7718,7 +7718,7 @@ do
 		end
 	end))
 	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i)
-		if dragging and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then
 			dragging = false dragInput = nil
 		end
 	end))
