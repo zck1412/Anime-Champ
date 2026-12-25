@@ -1,6 +1,6 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
-local SCRIPT_VERSION = "v1.0.8"
+local SCRIPT_VERSION = "v1.0.9"
 local RAID_TIER_MENU_FLOOR = 30
 
 local Players = game:GetService("Players")
@@ -409,7 +409,7 @@ local state = {
 	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {}, desertEnemies = {},
 	activeTween = nil, currentTarget = nil, clickedTarget = nil,
 	autoOpenChests = false, openKeyChests = false, lastChestCheck = 0,
-	autoEvent = false, eventLootTeamSlot = 0, eventInterval = 0,
+	autoEvent = false, eventLootTeamSlot = 0, eventInterval = 0, autoCandyCaneStorm = false,
 	eventRespawnAt = 0, eventHandledAt = 0,
 	autoGetQuests = false, fullAutoQuest = false, includeDailyQuests = false, includeWeeklyQuests = true, includeStageQuests = false,
 	autoClaimFinishedQuests = true, autoNpcTravel = true, questMap = "Current", selectedQuestlines = {},
@@ -472,7 +472,7 @@ local PERSIST_KEYS = {
 	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","smartBudgetCast","smartBudgetBasicHits","questPriority","prioritizeOverworldBoss","prioritizeGemCamps","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies","desertEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
-	"autoEvent","eventLootTeamSlot","eventInterval","eventRespawnAt","eventHandledAt",
+	"autoEvent","eventLootTeamSlot","eventInterval","eventRespawnAt","eventHandledAt","autoCandyCaneStorm",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
 	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defenseStopBossWave","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
@@ -553,6 +553,7 @@ function state._applyConfigTable(dec)
 	if stopBossWave ~= 25 and stopBossWave ~= 30 then stopBossWave = 0 end
 	state.defenseStopBossWave = stopBossWave
 	state.autoEvent = state.autoEvent == true
+	state.autoCandyCaneStorm = state.autoCandyCaneStorm == true
 	local lootSlot = tonumber(state.eventLootTeamSlot) or 0
 	state.eventLootTeamSlot = (lootSlot >= 1 and lootSlot <= 5 and lootSlot % 1 == 0) and lootSlot or 0
 	local interval = tonumber(state.eventInterval)
@@ -2901,6 +2902,7 @@ do
 		local opened = 0
 		for worldId in pairs(targetWorlds) do
 			if not state.running or not state.autoChristmasGifts then break end
+			if state.eventHasPriority() then return opened end
 			if state.autoWorldTravel and resolveWorldName("Current") ~= worldId then
 				if statusLabel then pcall(function() statusLabel.Text = "  Traveling to Christmas Gift (" .. tostring(worldId) .. ")..." end) end
 				ensureWorldTravel(worldId, statusLabel)
@@ -2926,6 +2928,7 @@ do
 			if giftModel and gHrp then
 				local startAt = os.clock()
 				while state.running and state.autoChristmasGifts and (os.clock() - startAt) < 25 do
+					if state.eventHasPriority() then return opened end
 					local stillWorlds = getStandingChristmasGiftWorlds()
 					if next(stillWorlds) ~= nil and not stillWorlds[worldId] then break end
 					if not giftModel.Parent then break end
@@ -3727,6 +3730,7 @@ do
 	local startUtc, endUtc = 1798177800, 1798264200
 	local lead, grace = 90, 90
 	local run, spotted, nextScan, markerUntil, retryAt
+	local entrance, lastEntrance, nextEntranceScan, stalledBoss
 	local reserved = setmetatable({}, { __mode = "k" })
 
 	local function configured()
@@ -3750,7 +3754,7 @@ do
 		return check, "Estimated check"
 	end
 
-	function state.eventDue()
+	local function bossDue()
 		if not configured() or (retryAt and os.clock() < retryAt) then return false end
 		local check = nextCheck()
 		return check ~= nil and check <= os.time() + lead
@@ -3793,10 +3797,124 @@ do
 		return isModelInWorld(obj, "champion_city")
 	end
 
+	local function looksLikeEntrance(name)
+		local id = name:lower()
+		return id:find("portal") or id:find("circle") or id:find("entrance")
+			or id:find("join") or id:find("gate") or id:find("pad")
+	end
+
+	-- A circle can be named on its model, tagged on its trigger or identified
+	-- by the overhead sign. Never pick a generic lobby pad by proximity.
+	local function bossEntrance(obj, identified)
+		if not (obj:IsA("BasePart") or obj:IsA("Model")) then return false end
+		local node = obj
+		for _ = 1, 3 do
+			if not node or node == workspace or node.Name == "champion_city" then break end
+			if node.Name:lower():find("summon") or node:GetAttribute("Active") == false
+				or node:GetAttribute("Enabled") == false then return false end
+			if eventIdentity(node) or node.Name:lower():find("yeti") then identified = true end
+			node = node.Parent
+		end
+		if not identified then
+			for _, d in ipairs(obj:GetDescendants()) do
+				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and matchesEvent(d.Text) then
+					identified = true
+					break
+				end
+			end
+		end
+		return identified and inCity(obj) and findInstancePosition(obj) ~= nil
+	end
+
+	local function findEntrance()
+		for _, tag in ipairs(CollectionService:GetAllTags()) do
+			if looksLikeEntrance(tag) then
+				for _, obj in ipairs(CollectionService:GetTagged(tag)) do
+					if obj:IsDescendantOf(workspace) and bossEntrance(obj) then return obj end
+				end
+			end
+		end
+		-- Some signs are rendered by PlayerGui with an Adornee on the map.
+		for _, gui in ipairs(PlayerGui:GetChildren()) do
+			if not gui:IsA("BillboardGui") or not gui.Enabled or not gui.Adornee then continue end
+			local obj = gui.Adornee
+			if obj:IsA("Attachment") then obj = obj.Parent end
+			if not obj or not obj:IsDescendantOf(workspace) or not looksLikeEntrance(obj.Name) then continue end
+			for _, d in ipairs(gui:GetDescendants()) do
+				if d:IsA("TextLabel") and d.Visible and matchesEvent(d.Text) and bossEntrance(obj, true) then
+					return obj
+				end
+			end
+		end
+		local maps = workspace:FindFirstChild("Maps")
+		local city = maps and maps:FindFirstChild("champion_city")
+		local candidates = workspace:GetChildren()
+		for _, container in ipairs(workspace:GetChildren()) do
+			if container:IsA("Folder") and container ~= maps then
+				for _, obj in ipairs(container:GetChildren()) do
+					if looksLikeEntrance(obj.Name) then table.insert(candidates, obj) end
+				end
+			end
+		end
+		if city then
+			for _, obj in ipairs(city:GetDescendants()) do
+				if looksLikeEntrance(obj.Name) then table.insert(candidates, obj) end
+			end
+		end
+		for _, obj in ipairs(candidates) do
+			if looksLikeEntrance(obj.Name) and bossEntrance(obj) then return obj end
+		end
+	end
+
+	local function stopWalking()
+		if run and run.walker and run.walker.Parent then run.walker:Move(Vector3.zero) end
+	end
+
+	local function enterCity(label)
+		local now = os.clock()
+		if entrance and entrance.Parent and not run.entryAt then
+			local _, _, root = getCharacterParts()
+			local center = findInstancePosition(entrance)
+			if not root or not center then return end
+			run.entryAt, run.entrance, lastEntrance = now, entrance, entrance
+			state.eventStatus = "Approaching the King Yeti entrance"
+			local radius = entrance:IsA("BasePart") and math.max(entrance.Size.X, entrance.Size.Z) / 2 or 8
+			local edge = center + Vector3.new(0, 3, math.clamp(radius + 4, 9, 30))
+			if (root.Position - center).Magnitude > (edge - center).Magnitude then
+				moveToCFrame(root, CFrame.lookAt(edge, center), false)
+			end
+		elseif run.entryAt then
+			if not run.entrance.Parent or now - run.entryAt > 16 then
+				state.eventStatus = "Waiting for King Yeti"
+				return
+			end
+			local _, hum, root = getCharacterParts()
+			local center = findInstancePosition(run.entrance)
+			if root and center and not run.walker and (root.Position - center).Magnitude <= 32 then
+				cancelActiveTween()
+				run.walker = hum
+				run.walkAt = now
+				hum:MoveTo(center)
+			end
+			if run.walker then state.eventStatus = "Walking into the King Yeti portal" end
+		elseif LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" and not run.travelAt then
+			run.travelAt = now
+			state.eventStatus = "Traveling to Champion City"
+			executeTeleport({ kind = "world", worldId = "champion_city" }, label)
+		else
+			state.eventStatus = "Looking for the King Yeti portal"
+		end
+	end
+
 	local function observe()
 		if nextScan and os.clock() < nextScan then return end
 		nextScan = os.clock() + 1
 		spotted = nil
+		if not nextEntranceScan or os.clock() >= nextEntranceScan then
+			nextEntranceScan = os.clock() + (run and 2 or 6)
+			entrance = findEntrance()
+			if not entrance then lastEntrance = nil end
+		end
 		local standing = false
 		for _, marker in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
 			if eventIdentity(marker) and inCity(marker) then
@@ -3819,12 +3937,250 @@ do
 		end
 	end
 
-	function state.eventHasPriority()
-		if state.eventBusy then return true end
-		if not configured() or (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
-		if retryAt and os.clock() < retryAt then return false end
+	local function bossPending()
+		if not configured() then return false end
 		observe()
-		return state.eventDue() or isEnemyAlive(spotted) or (markerUntil ~= nil and markerUntil > os.clock())
+		if retryAt and os.clock() < retryAt then
+			if spotted == stalledBoss and entrance == lastEntrance then return false end
+		end
+		return isEnemyAlive(spotted) or (entrance ~= nil and entrance ~= lastEntrance)
+			or bossDue() or (markerUntil ~= nil and markerUntil > os.clock())
+	end
+
+	-- Candy Cane Storm moves between worlds. Only a storm announcement, its
+	-- HUD, a standing storm camp or a live storm gift can start a visit.
+	local storm, nextStormScan, completedWorld
+	local announcedWorld, announcementUntil, nextAnnouncementScan
+
+	local function worldInMessage(message)
+		local best, length = nil, 0
+		local words = " " .. message:gsub("[^%w]+", " ") .. " "
+		for _, world in ipairs(getWorldChoices()) do
+			if world.value == "All" or world.value == "Current" then continue end
+			for _, name in ipairs({world.label, world.value}) do
+				local token = name:lower():gsub("[^%w]+", " ")
+				if #token > length and words:find(" " .. token .. " ", 1, true) then
+					best, length = world.value, #token
+				end
+			end
+		end
+		return best
+	end
+
+	local function visibleText(obj, gui)
+		while obj and obj ~= gui do
+			if obj:IsA("GuiObject") and not obj.Visible then return false end
+			obj = obj.Parent
+		end
+		return obj == gui
+	end
+
+	local function stormHud()
+		local world, count, ended
+		for _, gui in ipairs(PlayerGui:GetChildren()) do
+			if not gui:IsA("ScreenGui") or gui.Name == EXISTING_GUI_NAME or gui.Name:lower():find("chat") then continue end
+			if not gui.Enabled and not state.afkHiddenGuis[gui] then continue end
+			for _, obj in ipairs(gui:GetDescendants()) do
+				if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then continue end
+				local msg = obj.Text:lower()
+				if not (msg:find("storm") or msg:find("gifts") or msg:find("/%s*15")) then continue end
+				if not visibleText(obj, gui) then continue end
+				msg = msg:gsub("<[^>]+>", "")
+				local n = msg:match("gifts%s*:?%s*(%d+)%s*/%s*15%f[%D]")
+				if not n and (obj.Name .. obj.Parent.Name):lower():find("gift") then
+					n = msg:match("^(%d+)%s*/%s*15%s*$")
+				end
+				if n and tonumber(n) <= 15 then count = tonumber(n) end
+				if msg:find("best storm gifts") or msg:find("stay for the golden gift") then count = 15 end
+				if msg:find("candy%s*cane%s*storm") then
+					ended = ended or msg:find("ended") or msg:find("is over")
+					world = worldInMessage(msg) or world
+					if not world and obj.Parent ~= gui then
+						for _, sibling in ipairs(obj.Parent:GetChildren()) do
+							if sibling:IsA("TextLabel") and sibling.Visible and sibling ~= obj then
+								world = worldInMessage(sibling.Text:lower())
+								if world then break end
+							end
+						end
+					end
+				end
+			end
+		end
+		return world, count, ended
+	end
+
+	local function giftKind(obj)
+		local ids = {obj.Name, table.concat(CollectionService:GetTags(obj), " ")}
+		for _, key in ipairs({"CharacterId", "CampId", "EnemyId", "EventId", "DisplayName", "BossId"}) do
+			local value = obj:GetAttribute(key)
+			if type(value) == "string" then table.insert(ids, value) end
+		end
+		local id = table.concat(ids, " "):lower():gsub("[^%w]", "")
+		if id:find("merchant") or id:find("shop") then return end
+		local golden = id:find("golden") or id:find("giftgold") or obj:GetAttribute("Golden") == true
+		if golden and (id:find("gift") or id:find("present")) then return "golden" end
+		if id:find("stormgift") or id:find("giftstorm") or id:find("candycanegift")
+			or id:find("candycanestorm") then return "storm" end
+		if id:find("christmasgift") or id:find("christmaspresent") or obj.Name:lower() == "gift" then return "ordinary" end
+	end
+
+	local function giftWorld(obj)
+		return obj:GetAttribute("WorldId") or obj:GetAttribute("OverworldWorldId") or worldOfInstance(obj)
+	end
+
+	local function scanStorm()
+		local now = os.clock()
+		local world, count, ended = stormHud()
+		if ended then
+			announcementUntil, announcedWorld, nextAnnouncementScan = nil, nil, nil
+			if storm then storm.done = true end
+			return
+		end
+		local current = LocalPlayer:GetAttribute("OverworldWorldId")
+		if announcementUntil and announcementUntil > now then world = world or announcedWorld end
+		announcementUntil, announcedWorld, nextAnnouncementScan = nil, nil, nil
+		if not world and count then world = (storm and storm.world) or current end
+		local gifts, camp = {}, nil
+		for _, marker in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+			if marker:GetAttribute("CampStanding") ~= true then continue end
+			local kind = giftKind(marker)
+			if kind == "storm" or kind == "golden" then
+				if not storm or isModelInWorld(marker, storm.world) then world = world or giftWorld(marker) end
+				if world and isModelInWorld(marker, world) then camp = marker end
+			end
+		end
+		for _, enemy in ipairs(collectEnemyModels()) do
+			local kind = giftKind(enemy)
+			if not kind then continue end
+			if storm and not isModelInWorld(enemy, storm.world) then continue end
+			if kind ~= "ordinary" then world = world or giftWorld(enemy) or (storm and storm.world) or current end
+			table.insert(gifts, {model = enemy, kind = kind})
+		end
+		if completedWorld ~= world then completedWorld = nil end
+		if not storm then
+			if not world or completedWorld == world then return end
+			storm = { world = world, started = now, lastSeen = now }
+		end
+		if world and world ~= storm.world then
+			storm.done = true
+			return
+		end
+		if world then storm.lastSeen = now end
+		storm.count = count or storm.count
+		storm.camp = camp
+		local _, _, root = getCharacterParts()
+		local best, nearest = nil, math.huge
+		for _, gift in ipairs(gifts) do
+			if not isModelInWorld(gift.model, storm.world) then continue end
+			if gift.kind == "golden" then
+				best = gift
+				break
+			end
+			local part = gift.model:FindFirstChild("HumanoidRootPart") or gift.model.PrimaryPart
+			local distance = root and (root.Position - part.Position).Magnitude or 0
+			if distance < nearest then best, nearest = gift, distance end
+		end
+		storm.target = best and best.model
+		storm.golden = best and best.kind == "golden"
+		-- A spawn gap at 15/15 is expected. Keep watching while the HUD is
+		-- visible, with a finite grace period if it disappears between waves.
+		local gap = storm.count == 15 and 90 or 25
+		if now - storm.lastSeen > gap or now - storm.started > 1200 then storm.done = true end
+	end
+
+	function state.stormPending()
+		if not state.autoCandyCaneStorm then return false end
+		if not nextStormScan or os.clock() >= nextStormScan then
+			nextStormScan = os.clock() + 1
+			scanStorm()
+		end
+		return storm ~= nil
+	end
+
+	function state.cancelStorm()
+		if storm and storm.active then
+			state.eventBusy = false
+			state.currentTarget, state.clickedTarget = nil, nil
+			cancelActiveTween()
+			retreatUnits()
+		end
+		storm, nextStormScan, completedWorld = nil, nil, nil
+		announcedWorld, announcementUntil, nextAnnouncementScan = nil, nil, nil
+	end
+
+	function state.stormOverview()
+		if not state.autoCandyCaneStorm then return "Auto Candy Cane Storm is off" end
+		if not storm then return "Watching for a storm in any city" end
+		return storm.world .. "  ·  Gifts " .. (storm.count or "?") .. "/15\n" .. (storm.phase or "Storm detected")
+	end
+
+	function state.stormStep(label)
+		local now = os.clock()
+		if storm.done or (storm.foughtGolden and not isEnemyAlive(storm.foughtGolden)) then
+			local world = storm.world
+			state.cancelStorm()
+			completedWorld = world
+			return false
+		end
+		if not storm.active then
+			storm.active, state.eventBusy = true, true
+			state.currentTarget, state.clickedTarget = nil, nil
+			cancelActiveTween()
+			retreatUnits()
+		end
+		if LocalPlayer:GetAttribute("OverworldWorldId") ~= storm.world and not storm.arrived then
+			storm.phase = "Traveling to the storm"
+			if not storm.travelAt then
+				storm.travelAt = now
+				executeTeleport({kind = "world", worldId = storm.world}, label)
+				return true
+			elseif now - storm.travelAt > 20 then
+				storm.done = true
+			end
+		elseif isEnemyAlive(storm.target) then
+			storm.arrived = true
+			storm.phase = storm.count == 15 and "Farming candy canes until the Golden Gift" or "Farming storm gifts"
+			if storm.golden then
+				storm.foughtGolden = storm.target
+				storm.phase = "Fighting the Golden Gift"
+			end
+			state.currentTarget = storm.target
+			engageWaveEnemy(storm.target, label, "[Storm]")
+			return true
+		else
+			storm.arrived = true
+			storm.phase = storm.count == 15 and "Waiting for the Golden Gift" or "Waiting for gifts"
+			if state.currentTarget then
+				state.currentTarget = nil
+				cancelActiveTween()
+			end
+			if storm.camp and storm.camp ~= storm.visited then
+				local _, _, root = getCharacterParts()
+				local pos = findInstancePosition(storm.camp)
+				if root and pos then
+					storm.visited = storm.camp
+					moveToCFrame(root, CFrame.new(pos + Vector3.new(0, 3, 5)), false)
+				end
+			end
+		end
+		if label then label.Text = "  Storm: " .. storm.phase end
+		return true
+	end
+
+	function state.eventDue()
+		if bossDue() then return true end
+		if not state.autoCandyCaneStorm then return false end
+		return storm ~= nil or (announcementUntil ~= nil and announcementUntil > os.clock())
+	end
+
+	function state.eventHasPriority()
+		if (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
+		return state.eventBusy or state.stormPending() or bossPending()
+	end
+
+	function state.cancelEvent()
+		state.cancelBossEvent()
+		state.cancelStorm()
 	end
 
 	-- Generic farm and boss collectors must leave event rewards for the loot team,
@@ -3866,6 +4222,7 @@ do
 	end
 
 	local function clearRun(message)
+		stopWalking()
 		state.eventStatus = message
 		run, spotted, nextScan, state.eventBusy = nil, nil, nil, false
 		state.currentTarget, state.clickedTarget = nil, nil
@@ -3892,7 +4249,7 @@ do
 		end
 	end
 
-	function state.cancelEvent()
+	function state.cancelBossEvent()
 		if run then
 			for _, inst in ipairs(CollectionService:GetTagged("Chest")) do eventDrop(inst) end
 			if run.previous then state.switchToTeamSlot(run.previous) end
@@ -3900,6 +4257,7 @@ do
 			clearRun("Event stopped")
 		end
 		spotted, nextScan, markerUntil, retryAt = nil, nil, nil, nil
+		entrance, lastEntrance, nextEntranceScan, stalledBoss = nil, nil, nil, nil
 	end
 
 	local function collect()
@@ -3952,17 +4310,34 @@ do
 
 	function state.eventStep(gm, label)
 		if gm ~= "overworld" then
-			if run then state.cancelEvent() end
+			if run or storm then state.cancelEvent() end
+			-- Remember a short-lived city announcement through match results.
+			-- Never move or engage a storm target inside an active instance.
+			if state.autoCandyCaneStorm and (not nextAnnouncementScan or os.clock() >= nextAnnouncementScan) then
+				nextAnnouncementScan = os.clock() + 1
+				local world, _, ended = stormHud()
+				if ended then
+					announcedWorld, announcementUntil = nil, nil
+				elseif world then
+					announcedWorld, announcementUntil = world, os.clock() + 90
+				end
+			end
 			if state.autoEvent then
 				state.eventStatus = state.eventDue() and "Returning after this run" or "Monitoring during " .. gm
 			end
 			return false
 		end
-		if not configured() then
-			if run or nextScan then state.cancelEvent() end
-			return false
+		if not configured() or (run and run.lootSlot ~= state.eventLootTeamSlot) then
+			if run or nextScan then state.cancelBossEvent() end
 		end
-		if run and run.lootSlot ~= state.eventLootTeamSlot then state.cancelEvent() end
+		if not state.autoCandyCaneStorm and (storm or nextStormScan or nextAnnouncementScan) then state.cancelStorm() end
+		if nextAnnouncementScan then nextStormScan = nil end
+		if not run or (not run.position and not run.entryAt and not run.target) then
+			if state.stormPending() then
+				if run then clearRun("Watching for King Yeti after the storm") end
+				return state.stormStep(label)
+			end
+		end
 		if run and run.restoreAt then
 			if state.getActiveTeamSlot(true) == run.previous then
 				clearRun(run.result)
@@ -3974,9 +4349,9 @@ do
 			end
 			return true
 		end
-		if not run and not state.eventHasPriority() then return false end
+		if not run and not bossPending() then return false end
 		if not run then
-			run = {lootSlot = state.eventLootTeamSlot, before = {}, attempts = {}, started = os.clock()}
+			run = {lootSlot = state.eventLootTeamSlot, before = {}, attempts = {}}
 			state.eventBusy = true
 			state.currentTarget, state.clickedTarget = nil, nil
 			cancelActiveTween()
@@ -3986,24 +4361,19 @@ do
 			observe()
 			run.target = isEnemyAlive(spotted) and spotted or nil
 		end
-		if run.position and not run.target then
+		-- A replicated boss can be visible outside the join circle. Let the
+		-- character cross the trigger before starting combat in that case.
+		local entering = entrance and entrance.Parent and not run.position
+			and (not run.entryAt or (os.clock() - run.entryAt < 12 and (not run.walkAt or os.clock() - run.walkAt < 2)))
+		if entering and run.target then
+			enterCity(label)
+		elseif run.position and not run.target then
 			collect()
-		elseif not run.target and not state.eventDue() and (not markerUntil or markerUntil <= os.clock()) then
-			clearRun("No live boss found")
-			return false
-		elseif LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" then
-			if os.clock() - run.started > 24 then
-				retryAt = os.clock() + 60
-				clearRun("City travel failed. Retrying in one minute.")
-				return false
-			end
-			state.eventStatus = "Traveling to Champion City"
-			if not run.warpAt or os.clock() - run.warpAt >= 6 then
-				run.warpAt = os.clock()
-				state.warpToChampionCity(label, true)
-			end
 		elseif run.target then
 			if not run.position then
+				stopWalking()
+				run.walker = nil
+				lastEntrance = entrance
 				run.fightAt = os.clock()
 				for _, inst in ipairs(CollectionService:GetTagged("Chest")) do
 					local id = inst:GetAttribute("ChestId")
@@ -4011,6 +4381,7 @@ do
 				end
 			end
 			if os.clock() - run.fightAt > 600 then
+				stalledBoss = run.target
 				retryAt = os.clock() + 60
 				retreatUnits()
 				clearRun("Fight timed out. Rechecking in one minute.")
@@ -4022,10 +4393,27 @@ do
 			engageWaveEnemy(run.target, label, "[Event]")
 			return true
 		else
-			state.eventStatus = "Watching Champion City for the boss"
+			local now = os.clock()
+			local missedCity = run.travelAt and now - run.travelAt > 24 and not entrance
+				and LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city"
+			if missedCity or (run.entryAt and now - run.entryAt > 35) then
+				local check = nextCheck()
+				stalledBoss = nil
+				retryAt = now + 60
+				if check and check <= os.time() + lead then
+					retryAt = math.max(retryAt, now + check + grace - os.time())
+				end
+				clearRun("Entry unconfirmed. Watching for a live boss.")
+				return false
+			end
+			if not run.entryAt and not bossPending() then
+				clearRun("No live boss found")
+				return false
+			end
+			enterCity(label)
 		end
 		-- The Event toggle can cancel this run while travel or collection yields.
-		if state.running and state.autoEvent and state.eventStatus then
+		if label and state.running and state.autoEvent and state.eventStatus then
 			label.Text = "  Event: " .. state.eventStatus
 		end
 		return true
@@ -4455,11 +4843,9 @@ function state.checkRaidWaitFromReasons(reasons, curLob)
 	return false
 end
 
-function state.warpToChampionCity(statusLabel, forEvent)
-	if not forEvent then
-		if state.raidWaitWarped then return false end
-		state.raidWaitWarped = true
-	end
+function state.warpToChampionCity(statusLabel)
+	if state.raidWaitWarped or state.eventHasPriority() then return false end
+	state.raidWaitWarped = true
 	if LocalPlayer:GetAttribute("OverworldWorldId") == "champion_city" then return false end
 	local ok = ClientHubWarpService and ClientHubWarpService.Warp and pcall(ClientHubWarpService.Warp, "Summon")
 	if not ok then
@@ -4473,7 +4859,7 @@ function state.warpToChampionCity(statusLabel, forEvent)
 			if tr and tr:IsA("RemoteFunction") then pcall(function() tr:InvokeServer("champion_city") end) end
 		end
 	end
-	if statusLabel then statusLabel.Text = forEvent and "  Event: Traveling to Champion City" or "  [Raid] Cooldown -> Champion City" end
+	if statusLabel then statusLabel.Text = "  [Raid] Cooldown -> Champion City" end
 	if state.restoreIdentity then state.restoreIdentity() end
 	return true
 end
@@ -5677,7 +6063,7 @@ do
 	end
 	createStateButton(settings, "Auto Event", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoEvent", function(on)
 		if not on then
-			state.cancelEvent()
+			state.cancelBossEvent()
 			statusBadge.Text = "  Event stopped"
 		end
 		state.eventStatus = nil
@@ -5706,14 +6092,20 @@ do
 			return state.eventInterval == 0 and "Auto" or ("Every " .. state.eventInterval .. " min")
 		end,
 	})
-	mkLbl(settings, UDim2.fromOffset(12,132), UDim2.new(1,-24,0,110),
-		"Equip a saved combat team. Select a saved team with the loot bonus above.\n\nAfter the fight, the hub waits for the loot team, opens eligible event chests, then restores your combat team.",
+	mkLbl(settings, UDim2.fromOffset(12,126), UDim2.new(1,-24,0,60),
+		"Equip a saved combat team. After the fight, the hub swaps for chests and restores your team.",
+		THEME.muted, 11, true)
+	createStateButton(settings, "Auto Candy Cane Storm", UDim2.fromOffset(8,190), UDim2.new(1,-16,0,32), "autoCandyCaneStorm", function(on)
+		if not on then state.cancelStorm() end
+		if not state.autoExecuteOnTeleport then saveConfig() end
+	end)
+	mkLbl(settings, UDim2.fromOffset(12,230), UDim2.new(1,-24,0,60),
+		"Keep farming candy canes after 15/15 and fight the Golden Gift when it appears.",
 		THEME.muted, 11, true)
 	mkLbl(info, UDim2.fromOffset(12,8), UDim2.new(1,-24,0,26), "Champion City", THEME.text, 13, false, Enum.Font.GothamBold)
 	uiRefs.eventStatus = mkLbl(info, UDim2.fromOffset(12,42), UDim2.new(1,-24,0,66), state.eventOverview(), THEME.accentSoft, 12, true)
-	mkLbl(info, UDim2.fromOffset(12,114), UDim2.new(1,-24,0,94),
-		"Auto watches for King Yeti and lightning bosses. It checks hourly during the Christmas event. Server timers take priority.\n\nCurrent raids finish before returning to the city.",
-		THEME.muted, 11, true)
+	mkLbl(info, UDim2.fromOffset(12,110), UDim2.new(1,-24,0,26), "Candy Cane Storm", THEME.text, 13, false, Enum.Font.GothamBold)
+	uiRefs.stormStatus = mkLbl(info, UDim2.fromOffset(12,144), UDim2.new(1,-24,0,66), state.stormOverview(), THEME.accentSoft, 12, true)
 	uiRefs.eventTeleport = mkLbl(info, UDim2.fromOffset(12,216), UDim2.new(1,-24,0,56), "", THEME.amber, 11, true)
 end
 
@@ -6124,6 +6516,7 @@ local function updateLiveLabels()
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
 	if state.activeTab == "Event" then
 		uiRefs.eventStatus.Text = state.eventOverview()
+		uiRefs.stormStatus.Text = state.stormOverview()
 		uiRefs.eventTeleport.Text = state.autoExecuteOnTeleport and "" or "Enable Auto Execute on Teleport in Config to continue across servers."
 	end
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
@@ -6518,6 +6911,7 @@ function state.mainStep()
 				if allowOther and state.autoChristmasGifts and not state.isDoingBossRun and not state.isDoingQuestAction and (state.christmasGiftArea or (os.clock() - (state.lastChristmasGiftCheck or 0)) >= 3) then
 					state.lastChristmasGiftCheck = os.clock()
 					state.claimChristmasGiftsInOverworld(statusBadge)
+					if state.eventHasPriority() then return end
 				end
 				if allowOther and state.autoOpenChests and not state.isDoingBossRun and not state.isDoingQuestAction and (os.clock() - state.lastChestCheck) >= 2.5 then
 					state.lastChestCheck = os.clock() openEligibleChests(resolveWorldName(state.farmWorld), state.openKeyChests, statusBadge)

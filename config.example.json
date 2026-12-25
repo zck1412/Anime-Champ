@@ -15,6 +15,7 @@
   "desertEnemies": {},
   "autoBoss": false,
   "autoEvent": false,
+  "autoCandyCaneStorm": false,
   "eventLootTeamSlot": 0,
   "eventInterval": 0,
   "traitSlot": 1,
