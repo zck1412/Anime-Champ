@@ -1,6 +1,6 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
-local SCRIPT_VERSION = "v1.0.5"
+local SCRIPT_VERSION = "v1.0.6"
 local RAID_TIER_MENU_FLOOR = 30
 
 local Players = game:GetService("Players")
@@ -409,6 +409,8 @@ local state = {
 	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {},
 	activeTween = nil, currentTarget = nil, clickedTarget = nil,
 	autoOpenChests = false, openKeyChests = false, lastChestCheck = 0,
+	autoEvent = false, eventLootTeamSlot = 0, eventInterval = 0,
+	eventRespawnAt = 0, eventHandledAt = 0,
 	autoGetQuests = false, fullAutoQuest = false, includeDailyQuests = false, includeWeeklyQuests = true, includeStageQuests = false,
 	autoClaimFinishedQuests = true, autoNpcTravel = true, questMap = "Current", selectedQuestlines = {},
 	questCheckInterval = 12, lastQuestCheck = 0, lastClaimQuestCheck = 0, isDoingQuestAction = false,
@@ -470,6 +472,7 @@ local PERSIST_KEYS = {
 	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","smartBudgetCast","smartBudgetBasicHits","questPriority","prioritizeOverworldBoss","prioritizeGemCamps","hopForMiniBoss","moveMode",
 	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
+	"autoEvent","eventLootTeamSlot","eventInterval","eventRespawnAt","eventHandledAt",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
 	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defenseStopBossWave","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
@@ -547,6 +550,13 @@ function state._applyConfigTable(dec)
 	local stopBossWave = tonumber(state.defenseStopBossWave) or 0
 	if stopBossWave ~= 25 and stopBossWave ~= 30 then stopBossWave = 0 end
 	state.defenseStopBossWave = stopBossWave
+	state.autoEvent = state.autoEvent == true
+	local lootSlot = tonumber(state.eventLootTeamSlot) or 0
+	state.eventLootTeamSlot = (lootSlot >= 1 and lootSlot <= 5 and lootSlot % 1 == 0) and lootSlot or 0
+	local interval = tonumber(state.eventInterval)
+	state.eventInterval = (interval == 30 or interval == 60) and interval or 0
+	state.eventRespawnAt = tonumber(state.eventRespawnAt) or 0
+	state.eventHandledAt = tonumber(state.eventHandledAt) or 0
 	if type(state.boonPriority) ~= "table" or #state.boonPriority == 0 then state.boonPriority = getDefaultBoonPriority() end
 	if state.syncRaidMapSettings then state.syncRaidMapSettings() end
 	return true
@@ -1007,13 +1017,17 @@ local function isGemChest(chestInst, chestId)
 	return false
 end
 
-local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemOnly)
+local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemOnly, eventFilter)
 	local net = ReplicatedStorage:FindFirstChild("Network")
 	local openRemote = net and net:FindFirstChild("OpenChest")
 	if not openRemote then return 0 end
+	local function allowed(inst)
+		if eventFilter then return eventFilter(inst) end
+		return not state.isReservedEventChest(inst)
+	end
 	local eligible = {}
 	for _, inst in ipairs(CollectionService:GetTagged("Chest")) do
-		if (not worldFilter or worldFilter == "All" or isModelInWorld(inst, worldFilter)) then
+		if allowed(inst) and (not worldFilter or worldFilter == "All" or isModelInWorld(inst, worldFilter)) then
 			local ok, cid, isKey = isChestEligible(inst, allowKeyChests)
 			if ok then
 				local isGem = isGemChest(inst, cid)
@@ -1046,13 +1060,22 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemO
 		local _, _, hrp = getCharacterParts()
 		local stillEligible, currentCid, currentIsKey = isChestEligible(inst, allowKeyChests)
 		local pos = hrp and findChestPosition(inst, hrp.Position) or entry.position
-		if stillEligible and currentCid == cid and hrp and pos then
+		if stillEligible and currentCid == cid and hrp and pos and allowed(inst) then
 			isKey = currentIsKey
 			if statusLabel then pcall(function() statusLabel.Text = string.format("  Opening %s%sChest: %s", entry.isGem and "Gem " or "", isKey and "Key " or "", tostring(cid)) end) end
 			if (hrp.Position - pos).Magnitude > 14 then moveToCFrame(hrp, CFrame.lookAt(pos + Vector3.new(0,0,4), pos), true) task.wait(0.1) end
-			for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
-			pcall(function() openRemote:FireServer(cid) end)
-			opened = opened + 1
+			-- Travel can yield long enough for a team, claimant or chest to change.
+			local ready, liveId = isChestEligible(inst, allowKeyChests)
+			if not ready or liveId ~= cid or not allowed(inst) then continue end
+			if not eventFilter then
+				for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
+			elseif (hrp.Position - pos).Magnitude > 14 or not state.eventTeamReady() then
+				continue
+			end
+			if pcall(function() openRemote:FireServer(cid) end) then
+				opened = opened + 1
+				if eventFilter then state.noteEventChestAttempt(inst) end
+			end
 			task.wait(0.25)
 			if state.restoreIdentity then state.restoreIdentity() end
 		end
@@ -1079,9 +1102,13 @@ function state.hasEligibleChest(worldFilter, allowKeyChests)
 	return false
 end
 
-function state.getActiveTeamSlot()
+function state.getActiveTeamSlot(confirmedOnly)
 	local snap = getDataSnapshot()
-	if not snap then return 1 end
+	if not snap then
+		if confirmedOnly then return nil end
+		return 1
+	end
+	if confirmedOnly and (type(snap.EquippedChampions) ~= "table" or not next(snap.EquippedChampions)) then return nil end
 	local stMod = safeRequire(ReplicatedStorage:FindFirstChild("Shared") and ReplicatedStorage.Shared:FindFirstChild("SavedTeams"))
 	if stMod and stMod.isEquipped and stMod.get then
 		local count = stMod.COUNT or 5
@@ -1092,10 +1119,11 @@ function state.getActiveTeamSlot()
 				if okE and eq then return i end
 			end
 		end
-	elseif stMod and stMod.active then
+	elseif not confirmedOnly and stMod and stMod.active then
 		local ok, idx = pcall(stMod.active, snap.SavedTeams, snap.ActiveTeam, snap.Champions or {}, snap.EquipSlots or 5, snap.EquippedChampions or {})
 		if ok and type(idx) == "number" and idx >= 1 and idx <= 5 then return idx end
 	end
+	if confirmedOnly then return nil end
 	local act = tonumber(snap.ActiveTeam)
 	if act and act >= 1 and act <= 5 then return act end
 	return 1
@@ -1107,8 +1135,8 @@ function state.switchToTeamSlot(slotIdx)
 	local net = ReplicatedStorage:FindFirstChild("Network")
 	local sw = net and (net:FindFirstChild("LoadTeam") or net:FindFirstChild("SwitchTeam"))
 	if not sw then return false end
-	pcall(function() sw:FireServer(idx) end)
-	return true
+	local sent = pcall(function() sw:FireServer(idx) end)
+	return sent
 end
 
 function state.getTeamSlotChoices()
@@ -1262,6 +1290,7 @@ local function bulkLockByRarity(raritySet, lockState, statusLabel)
 end
 
 local function equipBestBaseStatsAction(statusLabel, silent)
+	if state.eventBusy then return end
 	local snap = getDataSnapshot()
 	if not snap or not snap.Champions or not ChampionRanking or not EquipSlotsConfig then return end
 	local baseChamps = {}
@@ -3127,6 +3156,7 @@ local function executeFullQuestObjective(obj, statusLabel)
 			if ClientLobbyService and ClientLobbyService.OpenMission then pcall(ClientLobbyService.OpenMission, mid) end
 			if net:FindFirstChild("Lobby_SetChosenMission") then pcall(function() net.Lobby_SetChosenMission:FireServer(mid) end) end
 			task.wait(0.25)
+			if state.eventHasPriority() then return true end
 			if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 			elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 			if statusLabel then statusLabel.Text = "  Quest [Stage]: " .. tostring(mid) end
@@ -3175,6 +3205,7 @@ local function runOverworldBossCycle(statusLabel)
 				if bossM then
 					local clicked = false
 					while state.running and state.autoBoss and isEnemyAlive(bossM) do
+						if state.eventHasPriority() then return end
 						local _, _, cH = getCharacterParts()
 						local bH = bossM:FindFirstChild("HumanoidRootPart") or bossM.PrimaryPart
 						if cH and bH then
@@ -3550,6 +3581,320 @@ local function engageWaveEnemy(target, statusLabel, prefix)
 	if statusLabel then pcall(function() statusLabel.Text = string.format("  %s %s (%.1f)", prefix, tostring(target and target.Name or "?"), dist or 0) end) end
 end
 
+-- Champion City event
+do
+	-- Roblox event 4208903805609312906 advertises hourly attacks within this
+	-- UTC window. The exact minute is an estimate until a live marker appears.
+	local startUtc, endUtc = 1798177800, 1798264200
+	local lead, grace = 90, 90
+	local run, spotted, nextScan, markerUntil, retryAt
+	local reserved = setmetatable({}, { __mode = "k" })
+
+	local function configured()
+		return state.autoEvent and state.eventLootTeamSlot > 0
+	end
+
+	local function nextCheck()
+		local now = os.time()
+		local live = state.eventRespawnAt
+		if live > state.eventHandledAt and live >= now - grace and live <= now + 86400 then
+			return live, "Server timer"
+		end
+		local interval = state.eventInterval * 60
+		if interval == 0 then
+			if now < startUtc or now >= endUtc then return nil end
+			interval = 3600
+		end
+		local check = math.ceil((now - grace) / interval) * interval
+		if check <= state.eventHandledAt and state.eventHandledAt <= now + lead then check += interval end
+		if state.eventInterval == 0 and check >= endUtc then return nil end
+		return check, "Estimated check"
+	end
+
+	function state.eventDue()
+		if not configured() or (retryAt and os.clock() < retryAt) then return false end
+		local check = nextCheck()
+		return check ~= nil and check <= os.time() + lead
+	end
+
+	function state.eventOverview()
+		if not state.autoEvent then return "Auto Event is off" end
+		if not configured() then return "Choose your saved 2x loot team to start." end
+		local check, source = nextCheck()
+		local timing = "Watching for a live boss"
+		if check then
+			timing = source .. " in " .. formatSeconds(check - os.time())
+			if check <= os.time() then timing = "Checking this spawn window" end
+		end
+		return (state.eventStatus or "Monitoring Champion City") .. "\n" .. timing
+	end
+
+	local function matchesEvent(value)
+		if type(value) ~= "string" then return false end
+		local id = value:lower():gsub("[^%w]", "")
+		return id == "yeti" or id == "lightning" or id:find("kingyeti", 1, true) or id:find("yetiking", 1, true)
+			or id:find("yetiboss", 1, true) or id:find("lightningboss", 1, true)
+			or id:find("bosslightning", 1, true) or id:find("thunderboss", 1, true)
+	end
+
+	local function eventIdentity(obj)
+		if matchesEvent(obj.Name) then return true end
+		for _, key in ipairs({ "CampId", "CharacterId", "EnemyId", "EventId", "BossId", "BossName", "DisplayName", "SourceId", "ChestId", "ChestType" }) do
+			if matchesEvent(obj:GetAttribute(key)) then return true end
+		end
+		for _, tag in ipairs(CollectionService:GetTags(obj)) do
+			if matchesEvent(tag) then return true end
+		end
+		return false
+	end
+
+	local function inCity(obj)
+		local world = obj:GetAttribute("WorldId") or worldOfInstance(obj)
+		if world then return world == "champion_city" end
+		return isModelInWorld(obj, "champion_city")
+	end
+
+	local function observe()
+		if nextScan and os.clock() < nextScan then return end
+		nextScan = os.clock() + 1
+		spotted = nil
+		local standing = false
+		for _, marker in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
+			if eventIdentity(marker) and inCity(marker) then
+				local respawn = tonumber(marker:GetAttribute("BossRespawnAt"))
+				if marker:GetAttribute("CampStanding") == true then
+					standing = true
+				elseif respawn and respawn > os.time() and respawn < os.time() + 86400 and respawn ~= state.eventRespawnAt then
+					state.eventRespawnAt = respawn
+					saveConfig()
+				end
+			end
+		end
+		if not standing then markerUntil = nil
+		elseif not markerUntil then markerUntil = os.clock() + 20 end
+		for _, enemy in ipairs(collectEnemyModels()) do
+			if eventIdentity(enemy) and inCity(enemy) then
+				spotted = enemy
+				break
+			end
+		end
+	end
+
+	function state.eventHasPriority()
+		if state.eventBusy then return true end
+		if not configured() or (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
+		if retryAt and os.clock() < retryAt then return false end
+		observe()
+		return state.eventDue() or isEnemyAlive(spotted) or (markerUntil ~= nil and markerUntil > os.clock())
+	end
+
+	-- Generic farm and boss collectors must leave event rewards for the loot team,
+	-- including drops that stay in the world after a failed team change.
+	function state.isReservedEventChest(inst)
+		if (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
+		if reserved[inst] and reserved[inst] == inst:GetAttribute("ChestId") then return true end
+		return state.eventBusy or (configured() and eventIdentity(inst) and inCity(inst))
+	end
+
+	local function eventDrop(inst)
+		if not run or not run.position or not inst.Parent then return false end
+		local cid = inst:GetAttribute("ChestId")
+		if not cid or run.before[cid] or not inCity(inst) then return false end
+		local pos = findChestPosition(inst, run.position)
+		if not pos then return false end
+		if not eventIdentity(inst) then
+			if inst:GetAttribute("BossId") or inst:GetAttribute("EventId") then return false end
+			if (pos - run.position).Magnitude > 65 then return false end
+		end
+		reserved[inst] = cid
+		return true
+	end
+
+	local function readyDrop(inst)
+		if not run or not state.running or not configured() or run.lootSlot ~= state.eventLootTeamSlot then return false end
+		if (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
+		local last = run.attempts[inst]
+		return eventDrop(inst) and (not last or os.clock() - last >= 2)
+	end
+
+	function state.eventTeamReady()
+		return run ~= nil and state.getActiveTeamSlot(true) == run.lootSlot
+	end
+
+	function state.noteEventChestAttempt(inst)
+		run.attempts[inst] = os.clock()
+		run.requested = true
+	end
+
+	local function clearRun(message)
+		state.eventStatus = message
+		run, spotted, nextScan, state.eventBusy = nil, nil, nil, false
+		state.currentTarget, state.clickedTarget = nil, nil
+		cancelActiveTween()
+	end
+
+	local function finish(message)
+		markerUntil = 0
+		if run.position then
+			for _, inst in ipairs(CollectionService:GetTagged("Chest")) do eventDrop(inst) end
+			local check = nextCheck()
+			if check and check <= os.time() + lead then
+				state.eventHandledAt = check
+				saveConfig()
+			end
+		end
+		if run.previous then
+			run.result = message
+			run.restoreAt = os.clock()
+			state.switchToTeamSlot(run.previous)
+			state.eventStatus = "Restoring team " .. run.previous
+		else
+			clearRun(message)
+		end
+	end
+
+	function state.cancelEvent()
+		if run then
+			for _, inst in ipairs(CollectionService:GetTagged("Chest")) do eventDrop(inst) end
+			if run.previous then state.switchToTeamSlot(run.previous) end
+			if run.target then retreatUnits() end
+			clearRun("Event stopped")
+		end
+		spotted, nextScan, markerUntil, retryAt = nil, nil, nil, nil
+	end
+
+	local function collect()
+		local now = os.clock()
+		if not run.lootAt then
+			run.lootAt = now
+			cancelActiveTween()
+			state.currentTarget = nil
+		end
+		local elapsed = now - run.lootAt
+		if elapsed >= 15 then
+			if run.requested then
+				finish("Chest collection finished")
+			elseif run.sawReward then
+				finish("Could not confirm team or chest. Loot skipped.")
+			else
+				finish("No eligible event drops found")
+			end
+			return
+		end
+
+		-- Keep the combat team until a claimable reward actually appears.
+		local found = false
+		for _, inst in ipairs(CollectionService:GetTagged("Chest")) do
+			if eventDrop(inst) and isChestEligible(inst, state.openKeyChests) then found = true end
+		end
+		if not found then
+			state.eventStatus = "Waiting for event chests"
+			return
+		end
+		run.sawReward = true
+		local active = state.getActiveTeamSlot(true)
+		if not run then return end
+		if not active then
+			state.eventStatus = "Waiting for a saved combat team"
+			return
+		end
+		if active ~= run.lootSlot then
+			run.previous = run.previous or active
+			state.eventStatus = "Waiting for loot team " .. run.lootSlot
+			if not run.switchAt or now - run.switchAt >= 2 then
+				run.switchAt = now
+				state.switchToTeamSlot(run.lootSlot)
+			end
+			return
+		end
+		state.eventStatus = "Collecting on team " .. active
+		openEligibleChests("All", state.openKeyChests, nil, false, readyDrop)
+	end
+
+	function state.eventStep(gm, label)
+		if gm ~= "overworld" then
+			if run then state.cancelEvent() end
+			if state.autoEvent then
+				state.eventStatus = state.eventDue() and "Returning after this run" or "Monitoring during " .. gm
+			end
+			return false
+		end
+		if not configured() then
+			if run or nextScan then state.cancelEvent() end
+			return false
+		end
+		if run and run.lootSlot ~= state.eventLootTeamSlot then state.cancelEvent() end
+		if run and run.restoreAt then
+			if state.getActiveTeamSlot(true) == run.previous then
+				clearRun(run.result)
+			elseif os.clock() - run.restoreAt > 8 then
+				clearRun("Check your team. Restore was unconfirmed.")
+			elseif not run.retried and os.clock() - run.restoreAt > 2 then
+				run.retried = true
+				state.switchToTeamSlot(run.previous)
+			end
+			return true
+		end
+		if not run and not state.eventHasPriority() then return false end
+		if not run then
+			run = {lootSlot = state.eventLootTeamSlot, before = {}, attempts = {}, started = os.clock()}
+			state.eventBusy = true
+			state.currentTarget, state.clickedTarget = nil, nil
+			cancelActiveTween()
+			retreatUnits()
+		end
+		if run.lootAt then
+			collect()
+			label.Text = "  Event: " .. state.eventStatus
+			return true
+		end
+		if not isEnemyAlive(run.target) then
+			observe()
+			run.target = isEnemyAlive(spotted) and spotted or nil
+		end
+		if run.position and not run.target then
+			collect()
+		elseif not run.target and not state.eventDue() and (not markerUntil or markerUntil <= os.clock()) then
+			clearRun("No live boss found")
+			return false
+		elseif LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" then
+			if os.clock() - run.started > 24 then
+				retryAt = os.clock() + 60
+				clearRun("City travel failed. Retrying in one minute.")
+				return false
+			end
+			state.eventStatus = "Traveling to Champion City"
+			if not run.warpAt or os.clock() - run.warpAt >= 6 then
+				run.warpAt = os.clock()
+				state.warpToChampionCity(label, true)
+			end
+		elseif run.target then
+			if not run.position then
+				run.fightAt = os.clock()
+				for _, inst in ipairs(CollectionService:GetTagged("Chest")) do
+					local id = inst:GetAttribute("ChestId")
+					if id then run.before[id] = true end
+				end
+			end
+			if os.clock() - run.fightAt > 600 then
+				retryAt = os.clock() + 60
+				retreatUnits()
+				clearRun("Fight timed out. Rechecking in one minute.")
+				return false
+			end
+			run.position = (run.target:FindFirstChild("HumanoidRootPart") or run.target.PrimaryPart).Position
+			state.eventStatus = "Fighting " .. run.target.Name
+			state.currentTarget = run.target
+			engageWaveEnemy(run.target, label, "[Event]")
+			return true
+		else
+			state.eventStatus = "Watching Champion City for the boss"
+		end
+		label.Text = "  Event: " .. state.eventStatus
+		return true
+	end
+end
+
 local function getDefenseWave()
 	for _, source in ipairs({ workspace, LocalPlayer }) do
 		for _, key in ipairs({ "DefenseWave", "Defense_CurrentWave", "CurrentWave", "RunWave", "Wave" }) do
@@ -3718,7 +4063,12 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		end
 		return true
 	end
-	if (workspace:GetAttribute("GamemodeId") or "") == "raid" and state.autoRaid then
+	-- Only change the result vote. An active run keeps its combat and loot steps.
+	local returnForEvent = state.eventDue()
+	if returnForEvent then
+		voteOverride = "lobby"
+		if state.autoExecuteOnTeleport then queueTeleportReload() end
+	elseif (workspace:GetAttribute("GamemodeId") or "") == "raid" and state.autoRaid then
 		local mrGui = PlayerGui and PlayerGui:FindFirstChild("MatchResults")
 		local cdSecs, onlyRegroup = nil, false
 		if mrGui then
@@ -3785,7 +4135,7 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		end
 	end
 	local opt = voteOverride or state.afterMatchVote or "retry"
-	if opt == "lobby" and state.returnServerMode ~= "lobby" and state.autoReturnPostRun then
+	if not returnForEvent and opt == "lobby" and state.returnServerMode ~= "lobby" and state.autoReturnPostRun then
 		state.pendingPostRunReturn = true
 		saveConfig()
 		if returnToCustomServer(statusLabel) then return true end
@@ -3968,9 +4318,11 @@ function state.checkRaidWaitFromReasons(reasons, curLob)
 	return false
 end
 
-function state.warpToChampionCity(statusLabel)
-	if state.raidWaitWarped then return false end
-	state.raidWaitWarped = true
+function state.warpToChampionCity(statusLabel, forEvent)
+	if not forEvent then
+		if state.raidWaitWarped then return false end
+		state.raidWaitWarped = true
+	end
 	if LocalPlayer:GetAttribute("OverworldWorldId") == "champion_city" then return false end
 	local ok = ClientHubWarpService and ClientHubWarpService.Warp and pcall(ClientHubWarpService.Warp, "Summon")
 	if not ok then
@@ -3984,7 +4336,7 @@ function state.warpToChampionCity(statusLabel)
 			if tr and tr:IsA("RemoteFunction") then pcall(function() tr:InvokeServer("champion_city") end) end
 		end
 	end
-	if statusLabel then pcall(function() statusLabel.Text = "  [Raid] Cooldown -> Champion City" end) end
+	if statusLabel then statusLabel.Text = forEvent and "  Event: Traveling to Champion City" or "  [Raid] Cooldown -> Champion City" end
 	if state.restoreIdentity then state.restoreIdentity() end
 	return true
 end
@@ -4271,6 +4623,7 @@ local function stepAutoRaidAndStage(statusLabel)
 					end
 					return
 				end
+				if state.eventHasPriority() then return end
 				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Raid] Queuing %s (T%d)", tostring(chosenBase), state.raidTier) end) end
@@ -4303,6 +4656,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				if net:FindFirstChild("Lobby_SetChosenMission") then pcall(function() net.Lobby_SetChosenMission:FireServer(mId) end) end
 				task.wait(0.25)
 				if state.restoreIdentity then state.restoreIdentity() end
+				if state.eventHasPriority() then return end
 				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = "  [Stage] Queuing " .. tostring(mId) end) end
@@ -4327,6 +4681,13 @@ local function stepAutoRaidAndStage(statusLabel)
 						end
 						if state.restoreIdentity then state.restoreIdentity() end
 					end
+				end
+				if state.eventHasPriority() then
+					if state._towerPrevTeamSlot then
+						state.switchToTeamSlot(state._towerPrevTeamSlot)
+						state._towerPrevTeamSlot = nil
+					end
+					return
 				end
 				recordPreRunServer()
 				if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Starting " .. tostring(state.towerId) end) end
@@ -4712,7 +5073,8 @@ local function createTab(name, order)
 end
 
 createTab("Farm",1) createTab("Quests",2) createTab("World",3) createTab("Rewards",4)
-createTab("Summon",5) createTab("Units",6) createTab("Raids",7) createTab("Defense",8) createTab("Config",9)
+createTab("Summon",5) createTab("Units",6) createTab("Raids",7) createTab("Defense",8)
+createTab("Event",9) createTab("Config",10)
 
 local function makeSubTabBtn(parent, holder, btnMap, viewMap, key, label, idx, total, activeK, cb)
 	local v = Instance.new("Frame") v.Position, v.Size, v.BackgroundTransparency, v.Visible, v.Parent = UDim2.fromOffset(0,32), UDim2.new(1,0,1,-32), 1, (key==activeK), holder viewMap[key] = v
@@ -5128,7 +5490,57 @@ do
 	mkLbl(defR, UDim2.fromOffset(10,154), UDim2.new(1,-20,0,84), "Defense Automation:\n• Gem chests are opened first before wave mobs.\n• Guards are assigned across Left, Center & Right lanes.\n• Best Cards: +1 Guard (until 3 lanes) -> Might -> Frenzy -> Finisher.", THEME.muted, 11, true)
 end
 
--- 9. CONFIG PAGE
+-- Event
+do
+	local settings = createCard(pages.Event, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0))
+	local info = createCard(pages.Event, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
+	local function saveEventChoice(key, value)
+		state[key] = value
+		if not state.autoExecuteOnTeleport then saveConfig() end
+	end
+	createStateButton(settings, "Auto Event", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoEvent", function(on)
+		if not on then
+			state.cancelEvent()
+			statusBadge.Text = "  Event stopped"
+		end
+		state.eventStatus = nil
+		if not state.autoExecuteOnTeleport then saveConfig() end
+	end)
+	createDropdown({
+		parent = settings, title = "2x Loot Team", pos = UDim2.fromOffset(8,48), size = UDim2.new(1,-16,0,30),
+		stateKey = "eventLootTeamSlot", getItems = state.getTeamSlotChoices,
+		onToggle = function(slot) saveEventChoice("eventLootTeamSlot", slot) end,
+		getDisplayText = function()
+			return state.eventLootTeamSlot > 0 and ("Team " .. state.eventLootTeamSlot) or "Choose team"
+		end,
+	})
+	createDropdown({
+		parent = settings, title = "City checks", pos = UDim2.fromOffset(8,86), size = UDim2.new(1,-16,0,30),
+		stateKey = "eventInterval",
+		getItems = function()
+			return {
+				{ label = "Auto (King Yeti)", value = 0 },
+				{ label = "Every hour", value = 60 },
+				{ label = "Every 30 min", value = 30 },
+			}
+		end,
+		onToggle = function(minutes) saveEventChoice("eventInterval", minutes) end,
+		getDisplayText = function()
+			return state.eventInterval == 0 and "Auto" or ("Every " .. state.eventInterval .. " min")
+		end,
+	})
+	mkLbl(settings, UDim2.fromOffset(12,132), UDim2.new(1,-24,0,110),
+		"Equip a saved combat team. Select a saved team with the loot bonus above.\n\nAfter the fight, the hub waits for the loot team, opens eligible event chests, then restores your combat team.",
+		THEME.muted, 11, true)
+	mkLbl(info, UDim2.fromOffset(12,8), UDim2.new(1,-24,0,26), "Champion City", THEME.text, 13, false, Enum.Font.GothamBold)
+	uiRefs.eventStatus = mkLbl(info, UDim2.fromOffset(12,42), UDim2.new(1,-24,0,66), state.eventOverview(), THEME.accentSoft, 12, true)
+	mkLbl(info, UDim2.fromOffset(12,114), UDim2.new(1,-24,0,94),
+		"Auto watches for King Yeti and lightning bosses. It checks hourly during the Christmas event. Server timers take priority.\n\nCurrent raids finish before returning to the city.",
+		THEME.muted, 11, true)
+	uiRefs.eventTeleport = mkLbl(info, UDim2.fromOffset(12,216), UDim2.new(1,-24,0,56), "", THEME.amber, 11, true)
+end
+
+-- Config
 do
 	local cfgSubBar = Instance.new("Frame", pages.Config) cfgSubBar.Size, cfgSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
 	local cfgSubViews, cfgSubBtns = {}, {}
@@ -5533,6 +5945,10 @@ end
 local function updateLiveLabels()
 	if state.updateAfkStats then state.updateAfkStats() end
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
+	if state.activeTab == "Event" then
+		uiRefs.eventStatus.Text = state.eventOverview()
+		uiRefs.eventTeleport.Text = state.autoExecuteOnTeleport and "" or "Enable Auto Execute on Teleport in Config to continue across servers."
+	end
 	uiRefs.farmWorldDropdown.refresh() uiRefs.questMapDropdown.refresh() uiRefs.bossWorldDropdown.refresh() uiRefs.enemyDropdown.refresh()
 	uiRefs.questlineDropdown.refresh() uiRefs.abilitySlotDropdown.refresh() uiRefs.shieldBreakDropdown.refresh() uiRefs.shieldBrokenDropdown.refresh() uiRefs.bannerDropdown.refresh() uiRefs.stopTargetDropdown.refresh() uiRefs.unitDrop.refresh() uiRefs.traitUnitDrop.refresh()
 	if uiRefs.refreshTaskPriorityStatus then uiRefs.refreshTaskPriorityStatus() end
@@ -5608,6 +6024,7 @@ glassBtn.MouseButton1Click:Connect(function()
 	uiTween(sidebar, 0.16, { BackgroundTransparency = highGlass and 0.42 or 0.28 })
 end)
 local function shutdownHub(shouldRetreat)
+	state.cancelEvent()
 	closeActiveDropdown() state.running=false state.autoFarm=false state.fullAutoQuest=false state.autoGetQuests=false
 	state.autoBoss=false state.autoSummon=false state.autoTraitReroll=false state.autoStatReroll=false state.autoEquipBestBase=false state.autoRaid=false state.autoStage=false state.autoTower=false
 	if state.applyAfkBlackScreen then state.applyAfkBlackScreen(false) end
@@ -5830,7 +6247,7 @@ do
 
 	function state.defenseStep()
 		if workspace:GetAttribute("GamemodeId") == "defense" then
-			if state.defenseAutoRetry and handleMatchResultsVote(statusBadge, "retry", 5) then return end
+			if (state.defenseAutoRetry or state.eventDue()) and handleMatchResultsVote(statusBadge, "retry", 5) then return end
 			local _, _, hrp = getCharacterParts()
 			local target = hrp and findNearestInstanceEnemy(hrp.Position, false)
 			local stopWave = tonumber(state.defenseStopBossWave) or 0
@@ -5856,11 +6273,12 @@ do
 			end
 			if target then engageWaveEnemy(target, statusBadge, "Defense:") end
 		elseif state.defenseAutoStart and (workspace:GetAttribute("GamemodeId") or "overworld") == "overworld" and (os.clock() - (state.lastDefenseQueue or 0)) >= 20 then
+			if state.eventHasPriority() then return end
 			state.lastDefenseQueue = os.clock()
 			statusBadge.Text = "  Defense: starting solo run..."
 			fire("Lobby_SetChosenDefense", nil)
 			task.wait(2)
-			if state.autoDefense and state.running then fire("Lobby_SetReady", true) end
+			if state.autoDefense and state.running and not state.eventHasPriority() then fire("Lobby_SetReady", true) end
 		end
 	end
 	task.spawn(function()
@@ -5884,12 +6302,13 @@ function state.mainStep()
 		state.lastWebhookUnix = os.time()
 		task.spawn(function() state.sendDiscordWebhook(false) end)
 	end
+	local gm = workspace:GetAttribute("GamemodeId") or "overworld"
+	if state.eventStep(gm, statusBadge) then return end
 	if state.autoClaimFinishedQuests and (os.clock() - state.lastClaimQuestCheck) >= 2.0 then
 		state.lastClaimQuestCheck = os.clock()
 		local okQ, errQ = xpcall(autoClaimFinishedQuestsAction, debug.traceback)
 		if not okQ then warn("[ACX QuestClaim]", errQ) end
 	end
-	local gm = workspace:GetAttribute("GamemodeId") or "overworld"
 	if state.autoRaid or state.autoStage or state.autoTower or (state.fullAutoQuest and state.includeStageQuests) then
 		local okR, errR = xpcall(function() stepAutoRaidAndStage(statusBadge) end, debug.traceback)
 		if not okR then warn("[ACX RaidStep]", errR) end
@@ -6066,7 +6485,11 @@ end
 task.spawn(function()
 	while state.running do
 		local okM, errM = xpcall(state.mainStep, debug.traceback)
-		if not okM then warn("[ACX MainLoop]", errM) task.wait(0.5) end
+		if not okM then
+			if state.eventBusy then state.cancelEvent() end
+			warn("[ACX MainLoop]", errM)
+			task.wait(0.5)
+		end
 		task.wait(0.15)
 	end
 end)
