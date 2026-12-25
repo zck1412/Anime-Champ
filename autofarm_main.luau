@@ -4472,31 +4472,41 @@ end
 		end
 		cancelActiveTween()
 		local check = nextCheck()
-		local windowOpen = isYetiWindowOpen() or (check ~= nil and check <= os.time())
-		if windowOpen and (now - lastPortalEnterAttempt) >= 2.5 then
+		local windowOpen = isYetiWindowOpen()
+			or (check ~= nil and check <= os.time())
+			or (entrance ~= nil and entrance.Parent ~= nil)
+			or (markerUntil ~= nil and markerUntil > os.clock())
+		if windowOpen and (now - lastPortalEnterAttempt) >= 2.0 then
 			lastPortalEnterAttempt = now
 			state.eventStatus = "Entering King Yeti Boss..."
 			if label then pcall(function() label.Text = "  [Event] Entering King Yeti..." end) end
-			local entered = false
 			if ClientHubBossService and ClientHubBossService.Enter then
-				local okE = pcall(ClientHubBossService.Enter)
-				if okE then entered = true end
+				pcall(ClientHubBossService.Enter)
 			end
-			if not entered then
+			if not isInYetiDen() then
 				local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 				local hbEnter = net and net:FindFirstChild("HubBoss_Enter")
 				if hbEnter and hbEnter:IsA("RemoteFunction") then
-					local okI = pcall(function() return hbEnter:InvokeServer() end)
-					if okI then entered = true end
+					pcall(function() hbEnter:InvokeServer() end)
+				end
+			end
+			for _, src in ipairs({hubPortal, entrance}) do
+				if src and src.Parent then
+					for _, pr in ipairs(src:GetDescendants()) do
+						if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end
+						if type(firetouchinterest) == "function" and pr:IsA("TouchTransmitter") and pr.Parent and pr.Parent:IsA("BasePart") then
+							pcall(firetouchinterest, root, pr.Parent, 0)
+							pcall(firetouchinterest, root, pr.Parent, 1)
+						end
+					end
 				end
 			end
 			if isInYetiDen() and run then
 				run.enteredYeti = true
-			elseif entrance and entrance.Parent then
-				local center = findInstancePosition(entrance)
-				if center and hum then hum:MoveTo(center) end
+			elseif hum then
+				hum:MoveTo((entrance and entrance.Parent and findInstancePosition(entrance)) or portalPos)
 			end
-		else
+		elseif not windowOpen then
 			state.eventStatus = "Waiting at King Yeti portal"
 			if label then
 				local rem = check and math.max(0, check - os.time()) or 0
