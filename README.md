@@ -5,8 +5,12 @@ Automation & QoL hub for **Anime Champions X** (100% F2P-safe, no tester remotes
 ## Quick Start
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau?v=1.0.7"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau?v=1.0.8"))()
 ```
+
+## Desert Race
+
+In **Farm → Mob Farm & Abilities**, choose **Desert Race** and turn on **Auto Farm**. Enable **Auto World Travel** to travel there from another island. **Enemies → Clear** restores **All enemies**, including enemies that appear later. Desert Race has its own saved enemy selection.
 
 ## Champion City event
 
@@ -25,4 +29,4 @@ Near a scheduled visit the hub finishes the current raid and votes to return to 
 - Anti-AFK is enabled by default (`antiAfk = true`).
 - Always keep `ACXStudio/config.json` out of public commits so personal server/session IDs are never leaked.
 
-The current payload version is `v1.0.7`. The public loadstring tracks the `main` branch through `loader.luau`.
+The current payload version is `v1.0.8`. The public loadstring tracks the `main` branch through `loader.luau`.

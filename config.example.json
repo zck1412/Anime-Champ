@@ -12,6 +12,7 @@
   "selectedMerchantItems": [],
   "traitSafetyGuard": true,
   "selectedEnemies": {},
+  "desertEnemies": {},
   "autoBoss": false,
   "autoEvent": false,
   "eventLootTeamSlot": 0,

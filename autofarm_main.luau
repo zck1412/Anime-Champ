@@ -1,6 +1,6 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
-local SCRIPT_VERSION = "v1.0.7"
+local SCRIPT_VERSION = "v1.0.8"
 local RAID_TIER_MENU_FLOOR = 30
 
 local Players = game:GetService("Players")
@@ -406,7 +406,7 @@ local state = {
 	smartBudgetCast = false, smartBudgetBasicHits = 2, pendingSkillDmg = nil,
 	questPriority = false, prioritizeOverworldBoss = true, prioritizeGemCamps = false, hopForMiniBoss = false, lastServerHop = 0, scriptLoadedAt = os.clock(), visitedHopServers = {}, moveMode = "Tween", autoWorldTravel = true, autoRetreatOnStop = true,
 	farmWorld = "Current", maxRange = 0, tweenSpeed = 90, offsetZ = 6, offsetY = 0, engageRange = 18,
-	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {},
+	abilityInterval = 1.0, lastAbilityTime = 0, lastTravelAttempt = 0, selectedEnemies = {}, desertEnemies = {},
 	activeTween = nil, currentTarget = nil, clickedTarget = nil,
 	autoOpenChests = false, openKeyChests = false, lastChestCheck = 0,
 	autoEvent = false, eventLootTeamSlot = 0, eventInterval = 0,
@@ -470,7 +470,7 @@ local state = {
 local CFG_FOLDER, CFG_PATH = "ACXStudio", "ACXStudio/config.json"
 local PERSIST_KEYS = {
 	"activeTab","farmSubTab","raidsSubTab","configSubTab","uiScale","autoFarm","autoClick","autoAbilities","abilitySlots","smartCastEnabled","shieldBreakSlots","shieldBrokenSlots","smartBudgetCast","smartBudgetBasicHits","questPriority","prioritizeOverworldBoss","prioritizeGemCamps","hopForMiniBoss","moveMode",
-	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies",
+	"autoWorldTravel","autoRetreatOnStop","farmWorld","maxRange","tweenSpeed","abilityInterval","selectedEnemies","desertEnemies",
 	"autoOpenChests","openKeyChests","autoGetQuests","fullAutoQuest","includeDailyQuests","includeWeeklyQuests","includeStageQuests",
 	"autoEvent","eventLootTeamSlot","eventInterval","eventRespawnAt","eventHandledAt",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
@@ -509,6 +509,8 @@ function state._applyConfigTable(dec)
 		if dec[k] ~= nil then state[k] = dec[k] applied = applied + 1 end
 	end
 	if applied == 0 then return false, "no valid config keys" end
+	if type(state.desertEnemies) ~= "table" then state.desertEnemies = {} end
+	if type(state.selectedEnemies) ~= "table" then state.selectedEnemies = {} end
 	if state.activeTab == "Traits" or state.activeTab == "Units" then state.activeTab = "Farm" end
 	if tonumber(state.raidCooldownUnixEnd) and state.raidCooldownUnixEnd > os.time() then
 		state.raidCooldownEnd = os.clock() + (state.raidCooldownUnixEnd - os.time())
@@ -751,22 +753,80 @@ local function getCharacterParts()
 	return char, hum, hrp
 end
 
-local function isEnemyAlive(model)
-	if not model or not model.Parent or Players:GetPlayerFromCharacter(model) or isChampionModel(model) or model:FindFirstAncestor("Geometry") then return false end
+function state.enemyHealth(model, entity)
+	if entity and ECS.world and ECS.Components and ECS.Components.CurrentHealth then
+		local ok, hp = pcall(function() return ECS.world:get(entity, ECS.Components.CurrentHealth) end)
+		if ok and type(hp) == "number" then return hp end
+	end
 	local hum = model:FindFirstChildOfClass("Humanoid")
-	local hrp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
-	return hum ~= nil and hrp ~= nil and hum.Health > 0
+	return hum and hum.Health or 0
+end
+
+local function isEnemyAlive(model)
+	if not model or not model.Parent or Players:GetPlayerFromCharacter(model) or isChampionModel(model) then return false end
+	if not (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart) then return false end
+	local hostiles, _, _, sealed = scanEcsUnits()
+	if sealed[model] or (not hostiles[model] and model:FindFirstAncestor("Geometry")) then return false end
+	return state.enemyHealth(model, hostiles[model]) > 0
+end
+
+do
+	local function desertName(name)
+		if type(name) ~= "string" then return false end
+		local id = name:lower():gsub("[^%w]", "")
+		return id == "desertrace" or id == "desert" or id == "dessert" or id == "dessertrace"
+	end
+
+	function state.releasedWorlds()
+		if not (OverworldMode and OverworldMode.getReleasedWorlds) then return {} end
+		local ok, worlds = pcall(OverworldMode.getReleasedWorlds)
+		if not ok or type(worlds) ~= "table" then return {} end
+		for _, world in ipairs(worlds) do
+			if type(world) == "table" and world.id and (desertName(world.displayName) or desertName(world.id)) then
+				state.desertWorldId = world.id
+			end
+		end
+		return worlds
+	end
+
+	function state.isDesertWorld(world)
+		return world ~= nil and (world == state.desertWorldId or desertName(world))
+	end
+
+	state.releasedWorlds()
 end
 
 local function resolveWorldName(worldValue)
-	return (not worldValue or worldValue == "Current") and (LocalPlayer:GetAttribute("OverworldWorldId") or "All") or worldValue
+	local world = worldValue
+	if not world or world == "Current" then world = LocalPlayer:GetAttribute("OverworldWorldId") or "All" end
+	if state.isDesertWorld(world) then return state.desertWorldId or world end
+	return world
+end
+
+function state.farmEnemies()
+	if state.isDesertWorld(resolveWorldName(state.farmWorld)) then return state.desertEnemies end
+	return state.selectedEnemies
+end
+
+local function worldOfInstance(inst)
+	local maps = workspace:FindFirstChild("Maps")
+	if not maps or not inst then return nil end
+	local cur = inst
+	while cur and cur.Parent do if cur.Parent == maps then return cur.Name end cur = cur.Parent end
+	return nil
 end
 
 local function isModelInWorld(model, worldName)
 	if not worldName or worldName == "All" then return true end
+	local owner = model:GetAttribute("WorldId") or model:GetAttribute("OverworldWorldId") or worldOfInstance(model)
+	if owner and owner ~= "" then
+		return owner == worldName or (state.isDesertWorld(owner) and state.isDesertWorld(worldName))
+	end
 	local maps = workspace:FindFirstChild("Maps")
 	local mapModel = maps and maps:FindFirstChild(worldName)
-	if not mapModel then return true end
+	if not mapModel or not mapModel:IsA("Model") then
+		return not state.isDesertWorld(worldName) or state.isDesertWorld(LocalPlayer:GetAttribute("OverworldWorldId"))
+	end
 	local hrp = model:IsA("BasePart") and model or (model:FindFirstChild("HumanoidRootPart") or (model:IsA("Model") and model.PrimaryPart))
 	if not hrp then return false end
 	local ok, cf, size = pcall(function() return mapModel:GetBoundingBox() end)
@@ -886,14 +946,6 @@ local function isLargeChest(chestInst, chestId, isKey)
 	return text:find("large", 1, true) ~= nil or text:find("big", 1, true) ~= nil
 end
 
-local function worldOfInstance(inst)
-	local maps = workspace:FindFirstChild("Maps")
-	if not maps or not inst then return nil end
-	local cur = inst
-	while cur and cur.Parent do if cur.Parent == maps then return cur.Name end cur = cur.Parent end
-	return nil
-end
-
 local function formatSeconds(sec)
 	sec = math.max(0, math.floor(sec))
 	local m, s = math.floor(sec / 60), sec % 60
@@ -902,8 +954,20 @@ end
 
 local function getWorldChoices()
 	local opts = { {label="Current World",value="Current"}, {label="All Worlds",value="All"} }
+	local seen = {}
+	local function add(id, name)
+		if type(id) ~= "string" or id == "" then return end
+		id = resolveWorldName(id)
+		if seen[id] then return end
+		seen[id] = true
+		table.insert(opts, {label = state.isDesertWorld(id) and "Desert Race" or (name or id), value = id})
+	end
+	for _, world in ipairs(state.releasedWorlds()) do
+		if type(world) == "table" then add(world.id, world.displayName) end
+	end
 	local maps = workspace:FindFirstChild("Maps")
-	if maps then for _, m in ipairs(maps:GetChildren()) do table.insert(opts, {label=m.Name,value=m.Name}) end end
+	if maps then for _, m in ipairs(maps:GetChildren()) do add(m.Name) end end
+	add(LocalPlayer:GetAttribute("OverworldWorldId"))
 	return opts
 end
 
@@ -2322,6 +2386,7 @@ local function findLiveOverworldCampBoss(wn, candidates)
 end
 
 function state.getHighestGemCampTarget(originPos, wn, candidates, hasEnemyFilter)
+	local selected = state.farmEnemies()
 	local maxR = tonumber(state.maxRange) or 0
 	local bestM, bestScore, bestDist = nil, -1, math.huge
 	for _, m in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
@@ -2341,9 +2406,9 @@ function state.getHighestGemCampTarget(originPos, wn, candidates, hasEnemyFilter
 				end
 				local cnt, nearM, nearD = 0, nil, math.huge
 				for _, child in ipairs(candidates) do
-					if not hasEnemyFilter or state.selectedEnemies[child.Name] then
+					if not hasEnemyFilter or selected[child.Name] then
 						local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
-						if tH and (tH.Position - mPos).Magnitude <= 38 then
+						if tH and (tH.Position - mPos).Magnitude <= 38 and isModelInWorld(child, wn) then
 							local d = (tH.Position - originPos).Magnitude
 							if maxR == 0 or d <= maxR then
 								cnt = cnt + 1
@@ -2364,21 +2429,99 @@ function state.getHighestGemCampTarget(originPos, wn, candidates, hasEnemyFilter
 	return bestM, bestDist
 end
 
+-- Long gaps between Desert Race camps can leave no enemy models streamed in.
+-- Visit standing spawns, giving each camp time to load before trying the next.
+do
+	local visited = setmetatable({}, { __mode = "k" })
+	local destination, arrivedAt
+	local blockedUntil = setmetatable({}, { __mode = "k" })
+	local tracked, bestDistance, lastHp, progressAt
+
+	function state.desertTargetStalled(target, origin, entity)
+		local root = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
+		local distance = (root.Position - origin).Magnitude
+		local hp = state.enemyHealth(target, entity)
+		local now = os.clock()
+		if target ~= tracked or distance < bestDistance - 3 or hp < lastHp then
+			tracked, bestDistance, lastHp, progressAt = target, distance, hp, now
+		elseif now - progressAt >= 15 then
+			blockedUntil[target] = now + 10
+			tracked = nil
+			return true
+		end
+		return false
+	end
+
+	function state.availableDesertEnemies(candidates)
+		local available = {}
+		for _, model in ipairs(candidates) do
+			if (blockedUntil[model] or 0) <= os.clock() then table.insert(available, model) end
+		end
+		return available
+	end
+
+	function state.nextDesertCamp(origin, world)
+		local nearest, nearestDistance = nil, math.huge
+		local now = os.clock()
+		local function consider(marker)
+			local id = marker:GetAttribute("CampId") or marker.Name
+			if marker:GetAttribute("CampStanding") == false or marker:GetAttribute("BossRespawnAt") then return end
+			if id == "christmas_gift" or id == "christmas-gift" or id == "spirit_user" then return end
+			if (visited[marker] or 0) > now or not isModelInWorld(marker, world) then return end
+			local pos = findInstancePosition(marker)
+			if not pos then return end
+			local dist = (pos - origin).Magnitude
+			if dist < nearestDistance then
+				nearest, nearestDistance = marker, dist
+			end
+		end
+		for _, marker in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do consider(marker) end
+		if not nearest then
+			local maps = workspace:FindFirstChild("Maps")
+			local map = maps and maps:FindFirstChild(world)
+			local spawns = map and map:FindFirstChild("Enemies")
+			if spawns then
+				for _, spawn in ipairs(spawns:GetChildren()) do
+					if spawn:IsA("BasePart") then consider(spawn) end
+				end
+			end
+		end
+		if nearest ~= destination then
+			destination, arrivedAt = nearest, nil
+		end
+		if not nearest then return nil end
+		if nearestDistance <= 16 then
+			arrivedAt = arrivedAt or now
+			if now - arrivedAt >= 2 then
+				visited[nearest] = now + 12
+				destination, arrivedAt = nil, nil
+			end
+			return nil
+		end
+		return {position = findInstancePosition(nearest), campName = nearest:GetAttribute("CampId") or nearest.Name}
+	end
+end
+
 local function getBestTarget(originPos, overrideKeywords, allowFallback)
 	local maxR, wn = state.maxRange, resolveWorldName(state.farmWorld)
-	local _, qKws = parseQuestObjectives()
-	if overrideKeywords then qKws = overrideKeywords end
-	local hasQ, useQ = next(qKws) ~= nil, state.questPriority or (overrideKeywords ~= nil)
+	local qKws = overrideKeywords
+	if not qKws and state.questPriority then
+		local _, keywords = parseQuestObjectives()
+		qKws = keywords
+	end
+	local hasQ = qKws and next(qKws) ~= nil
 	local candidates = collectEnemyModels()
+	local desertFarm = state.autoFarm and not overrideKeywords and state.isDesertWorld(wn)
+	if desertFarm then candidates = state.availableDesertEnemies(candidates) end
 
-	if state.prioritizeOverworldBoss and not overrideKeywords then
+	if state.prioritizeOverworldBoss and not overrideKeywords and not state.isDesertWorld(wn) then
 		local bossM, bPos = findLiveOverworldCampBoss(state.huntingMiniBossWorld or wn, candidates)
 		if bossM and bPos then
 			return bossM, (bPos - originPos).Magnitude, false, nil
 		end
 	end
 
-	if useQ and hasQ then
+	if hasQ then
 		local camps = findMatchingSpawnCampPositions(qKws, wn)
 		if #camps > 0 then
 			local bestM, bestD = nil, math.huge
@@ -2396,22 +2539,23 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 		end
 	end
 
-	local hasEnemyFilter = next(state.selectedEnemies) ~= nil
+	local selected = state.farmEnemies()
+	local hasEnemyFilter = next(selected) ~= nil
 	local bQM, bQD, bQS, bSM, bSD = nil, math.huge, 0, nil, math.huge
 	for _, child in ipairs(candidates) do
 		if isModelInWorld(child, wn) then
 			local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
 			local dist = (tH.Position - originPos).Magnitude
 			if maxR == 0 or dist <= maxR then
-				if useQ and hasQ then
+				if hasQ then
 					local qs = getMatchScore(child.Name, qKws)
 					if qs > 0 and (qs > bQS or (qs == bQS and dist < bQD)) then bQS = qs bQD = dist bQM = child end
 				end
-				if (not hasEnemyFilter or state.selectedEnemies[child.Name]) and dist < bSD then bSD = dist bSM = child end
+				if (not hasEnemyFilter or selected[child.Name]) and dist < bSD then bSD = dist bSM = child end
 			end
 		end
 	end
-	if useQ and bQM then return bQM, bQD, true, nil end
+	if bQM then return bQM, bQD, true, nil end
 	if state.prioritizeGemCamps and not overrideKeywords then
 		local gemM, gemD = state.getHighestGemCampTarget(originPos, wn, candidates, hasEnemyFilter)
 		if gemM then return gemM, gemD, false, nil end
@@ -2421,12 +2565,15 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 		for _, child in ipairs(candidates) do
 			if isModelInWorld(child, wn) then
 				local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
-				if tH and (not hasEnemyFilter or state.selectedEnemies[child.Name]) then
+				if tH and (not hasEnemyFilter or selected[child.Name]) then
 					local dist = (tH.Position - originPos).Magnitude
 					if dist < bSD then bSD = dist bSM = child end
 				end
 			end
 		end
+	end
+	if not bSM and desertFarm then
+		return nil, math.huge, false, state.nextDesertCamp(originPos, wn)
 	end
 	return bSM, bSD, false, nil
 end
@@ -2563,16 +2710,8 @@ function state.getPackRemainingHp()
 			if mHrp and (mHrp.Position - aPos).Magnitude <= 40 then samePack = true end
 		end
 		if m == anchor or samePack then
-			local hp = nil
-			if ECS.world and ECS.Components and ECS.Components.CurrentHealth then
-				local okH, v = pcall(function() return ECS.world:get(ent, ECS.Components.CurrentHealth) end)
-				if okH and type(v) == "number" then hp = v end
-			end
-			if not hp then
-				local hum = m:FindFirstChildOfClass("Humanoid")
-				if hum then hp = hum.Health end
-			end
-			if hp and hp > 0 then totalHp = totalHp + hp end
+			local hp = state.enemyHealth(m, ent)
+			if hp > 0 then totalHp = totalHp + hp end
 		end
 	end
 	if state.pendingSkillDmg and state.pendingSkillDmg.target == anchor and os.clock() < (state.pendingSkillDmg.expiresAt or 0) then
@@ -5107,8 +5246,48 @@ do
 
 	local farmL, farmR = createCard(fCombV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(fCombV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	createStateButton(farmL, "Auto Farm", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoFarm", function(on) if not on then cancelActiveTween() state.currentTarget=nil state.clickedTarget=nil retreatUnits() statusBadge.Text="  Idle" end end)
-	uiRefs.enemyDropdown = createDropdown({ parent=farmL, title="Enemies", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.selectedEnemies, getItems=scanEnemyChoices, getDisplayText=function() local c=0 for _ in pairs(state.selectedEnemies) do c=c+1 end return c==0 and "None" or (c.." selected") end })
-	uiRefs.farmWorldDropdown = createDropdown({ parent=farmL, title="World", pos=UDim2.fromOffset(8,80), size=UDim2.new(1,-16,0,28), multi=false, stateKey="farmWorld", getItems=getWorldChoices, getDisplayText=function() return state.farmWorld=="Current" and ("Current ("..resolveWorldName("Current")..")") or state.farmWorld end })
+	uiRefs.enemyDropdown = createDropdown({
+		parent = farmL, title = "Enemies", pos = UDim2.fromOffset(8,46), size = UDim2.new(1,-16,0,28),
+		multi = true, getItems = scanEnemyChoices,
+		isSelected = function(name) return state.farmEnemies()[name] == true end,
+		onToggle = function(name)
+			local selected = state.farmEnemies()
+			selected[name] = not selected[name] or nil
+		end,
+		onSelectAll = function(items)
+			local selected = state.farmEnemies()
+			if selected == state.desertEnemies then
+				-- An unrestricted filter includes enemies that stream in later.
+				table.clear(selected)
+			else
+				for _, item in ipairs(items) do selected[item.value] = true end
+			end
+		end,
+		onClear = function() table.clear(state.farmEnemies()) end,
+		getDisplayText = function()
+			local count = 0
+			for _ in pairs(state.farmEnemies()) do count += 1 end
+			return count == 0 and "All enemies" or (count .. " selected")
+		end,
+	})
+	uiRefs.farmWorldDropdown = createDropdown({
+		parent = farmL, title = "World", pos = UDim2.fromOffset(8,80), size = UDim2.new(1,-16,0,28),
+		stateKey = "farmWorld", getItems = getWorldChoices,
+		onToggle = function(world)
+			if state.farmWorld == world then return end
+			state.farmWorld = world
+			if state.autoFarm and (workspace:GetAttribute("GamemodeId") or "overworld") == "overworld" and not state.eventBusy then
+				state.currentTarget, state.clickedTarget = nil, nil
+				cancelActiveTween()
+			end
+			uiRefs.enemyDropdown.refresh()
+		end,
+		getDisplayText = function()
+			local world = resolveWorldName(state.farmWorld)
+			local label = state.isDesertWorld(world) and "Desert Race" or world
+			return state.farmWorld == "Current" and ("Current (" .. label .. ")") or label
+		end,
+	})
 	createDropdown({ parent=farmL, title="Nearest", pos=UDim2.fromOffset(8,114), size=UDim2.new(1,-16,0,28), multi=false, stateKey="maxRange", getItems=function() return CHOICES.RANGE end, getDisplayText=function() return state.maxRange>0 and ("<= "..state.maxRange) or "Unlimited" end })
 	createDropdown({ parent=farmL, title="Move", pos=UDim2.fromOffset(8,148), size=UDim2.new(1,-16,0,28), multi=false, stateKey="moveMode", getItems=function() return CHOICES.MOVE end, getDisplayText=function() return state.moveMode=="Instant" and "Instant TP" or "Tween" end })
 	createDropdown({ parent=farmL, title="Speed", pos=UDim2.fromOffset(8,182), size=UDim2.new(1,-16,0,28), multi=false, stateKey="tweenSpeed", getItems=function() return CHOICES.SPEED end, getDisplayText=function() return state.tweenSpeed.." /s" end })
@@ -6369,11 +6548,23 @@ function state.mainStep()
 					end
 					if not skipCombat then
 						local wn = resolveWorldName(state.farmWorld)
+						local desertFarm = state.autoFarm and not state.fullAutoQuest and state.isDesertWorld(wn)
+						local huntSpirit = not desertFarm and (state.prioritizeOverworldBoss or state.hopForMiniBoss)
+							and state.autoFarm and not state.fullAutoQuest
 						if state.fullAutoQuest and activeQWorld and state.autoWorldTravel then
 							state.huntingMiniBossWorld = nil
 							ensureWorldTravel(activeQWorld, statusBadge)
 							wn = activeQWorld
-						elseif (state.prioritizeOverworldBoss or state.hopForMiniBoss) and state.autoFarm and not state.fullAutoQuest then
+						elseif desertFarm then
+							state.huntingMiniBossWorld, state.lastMiniBossTarget = nil, nil
+							if not state.isDesertWorld(LocalPlayer:GetAttribute("OverworldWorldId")) then
+								state.currentTarget, state.clickedTarget = nil, nil
+								cancelActiveTween()
+								statusBadge.Text = "  Waiting for Desert Race"
+								if state.autoWorldTravel then ensureWorldTravel(wn, statusBadge) end
+								return
+							end
+						elseif huntSpirit then
 							state.updateSpiritUserRespawnFromMarkers()
 							local bossWorld = getLiveBossCampWorld()
 							if (not bossWorld) and state.huntingMiniBossWorld and state.lastMiniBossTarget then
@@ -6410,7 +6601,7 @@ function state.mainStep()
 						end
 						local target, isQ, campF = state.currentTarget, false, nil
 						local liveMiniBoss = nil
-						if (state.prioritizeOverworldBoss or state.hopForMiniBoss) and state.autoFarm and not state.fullAutoQuest then
+						if huntSpirit then
 							liveMiniBoss = findLiveOverworldCampBoss(wn)
 							if liveMiniBoss then
 								state.sawMiniBossAt = os.clock()
@@ -6435,6 +6626,16 @@ function state.mainStep()
 						local hostilesNow, _, _, sealedHostiles = scanEcsUnits()
 						local hasEcsHostiles = next(hostilesNow) ~= nil
 						local targetValid = isEnemyAlive(target) and not sealedHostiles[target] and (not hasEcsHostiles or hostilesNow[target] ~= nil)
+						if targetValid and state.autoFarm and not state.fullAutoQuest and not liveMiniBoss then
+							local selected = state.farmEnemies()
+							targetValid = isModelInWorld(target, wn)
+								and (state.questPriority or not next(selected) or selected[target.Name])
+						end
+						if targetValid and desertFarm and state.desertTargetStalled(target, hrp.Position, hostilesNow[target]) then
+							targetValid = false
+							cancelActiveTween()
+							retreatUnits()
+						end
 						if not skipCombat and not targetValid then
 							state.currentTarget = nil state.clickedTarget = nil
 							target, _, isQ, campF = getBestTarget(hrp.Position, activeQKws, (not state.fullAutoQuest) or state.autoFarm or allowAnyMob)
@@ -6470,11 +6671,15 @@ function state.mainStep()
 								end
 							end
 						elseif campF then
-							statusBadge.Text = string.format("  [Quest] Moving to camp: %s", campF.campName)
+							statusBadge.Text = string.format("  [%s] Moving to camp: %s", isQ and "Quest" or "Farm", campF.campName)
 							moveToCFrame(hrp, CFrame.new(campF.position + Vector3.new(0, 0, 6)), false)
 						else
 							cancelActiveTween()
-							statusBadge.Text = state.fullAutoQuest and "  Quest target not found" or "  No matching enemies in filter"
+							if desertFarm and not next(state.desertEnemies) then
+								statusBadge.Text = "  Desert Race: waiting for enemies"
+							else
+								statusBadge.Text = state.fullAutoQuest and "  Quest target not found" or "  No matching enemies in filter"
+							end
 						end
 					end
 				else cancelActiveTween() statusBadge.Text = "  Waiting for character..." end
