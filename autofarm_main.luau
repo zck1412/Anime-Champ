@@ -15,15 +15,17 @@ local HttpService = game:GetService("HttpService")
 local PathfindingService = game:GetService("PathfindingService")
 local RunService = game:GetService("RunService")
 
+if not game:IsLoaded() then game.Loaded:Wait() end
+
 do
-	local cfgFolder = ReplicatedStorage:FindFirstChild("Config")
-	if not (cfgFolder and cfgFolder:FindFirstChild("RaidRun")) then
-		return
+	local cfgFolder = ReplicatedStorage:WaitForChild("Config", 10)
+	if not cfgFolder then
+		warn("[ACX] Config folder not replicated after 10s; continuing anyway")
 	end
 end
 
-local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
 
 local EXISTING_GUI_NAME = "PotassiumAutoFarmUI"
 do
@@ -32,43 +34,56 @@ do
 end
 do
 	local okH0, hui0 = pcall(function() return gethui and gethui() end)
-	for _, c in ipairs({ PlayerGui, okH0 and hui0 or nil }) do
-		if c then local o = c:FindFirstChild(EXISTING_GUI_NAME) if o then o:Destroy() end end
+	local okCG0, cg0 = pcall(game.GetService, game, "CoreGui")
+	local containers = {}
+	if okH0 and hui0 then table.insert(containers, hui0) end
+	if okCG0 and cg0 then table.insert(containers, cg0) end
+	if PlayerGui then table.insert(containers, PlayerGui) end
+	for _, c in ipairs(containers) do
+		pcall(function()
+			local o = c:FindFirstChild(EXISTING_GUI_NAME)
+			if o then o:Destroy() end
+		end)
 	end
 end
 
 local safeRequire do
-	local isXeno = (type(identifyexecutor) == "function" and tostring(identifyexecutor()):lower():find("xeno") ~= nil)
+	local okEx, exName = pcall(function() return type(identifyexecutor) == "function" and identifyexecutor() or "" end)
+	local isXeno = (okEx and tostring(exName):lower():find("xeno") ~= nil)
 	local requireBlocked = false
 	safeRequire = function(inst)
-		if not inst or requireBlocked then return nil end
+		if typeof(inst) ~= "Instance" or not inst:IsA("ModuleScript") or requireBlocked then return nil end
 		local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
 		local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
-		if isXeno and type(setId) == "function" then
-			local okG, prevId = pcall(getId)
+		if type(setId) == "function" then
+			local okG, prevId = false, nil
+			if type(getId) == "function" then okG, prevId = pcall(getId) end
 			pcall(setId, 2)
 			local ok, res = pcall(require, inst)
 			if okG and type(prevId) == "number" then pcall(setId, prevId) end
 			if ok and res ~= nil then return res end
-			requireBlocked = true
+			if isXeno then
+				requireBlocked = true
+				return nil
+			end
+			if type(res) == "string" and res:find("non%-RobloxScript") then
+				requireBlocked = true
+			end
 			return nil
 		end
 		local ok, res = pcall(require, inst)
 		if ok and res ~= nil then return res end
-		if type(setId) == "function" then
-			local okG, prevId = pcall(getId)
-			pcall(setId, 2)
-			local ok2, res2 = pcall(require, inst)
-			if okG and type(prevId) == "number" then pcall(setId, prevId) end
-			if ok2 and res2 ~= nil then return res2 end
+		if type(res) == "string" and res:find("non%-RobloxScript") then
+			requireBlocked = true
 		end
-		if type(res) == "string" and res:find("non%-RobloxScript") then requireBlocked = true end
 		return nil
 	end
 end
 
-local Shared, Config, Client = ReplicatedStorage:FindFirstChild("Shared"), ReplicatedStorage:FindFirstChild("Config"), ReplicatedStorage:FindFirstChild("Client")
-local ClientServices = Client and Client:FindFirstChild("services")
+local Shared = ReplicatedStorage:WaitForChild("Shared", 10)
+local Config = ReplicatedStorage:WaitForChild("Config", 10)
+local Client = ReplicatedStorage:WaitForChild("Client", 10)
+local ClientServices = Client and Client:WaitForChild("services", 5)
 
 local ClientDataService = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientDataService"))
 local ClientChampionAbilityService = safeRequire(ClientServices and ClientServices:FindFirstChild("ClientChampionAbilityService"))
@@ -165,22 +180,36 @@ local function isChampionModel(model)
 	return CHAMPION_MODEL_NAMES[model.Name] == true
 end
 
-local function getDataSnapshot()
-	if ClientDataService and ClientDataService.GetStore then
-		local ok, store = pcall(ClientDataService.GetStore)
-		if ok and store then
-			local okG, snap = pcall(function() return store:get() end)
-			if okG and snap then return snap end
-		end
-	end
-	if type(getgc) == "function" then
-		for _, v in ipairs(getgc(true)) do
-			if type(v) == "table" and type(rawget(v, "Champions")) == "table" and type(rawget(v, "Items")) == "table" and rawget(v, "EquippedChampions") ~= nil then
-				return v
+local getDataSnapshot do
+	local cachedGcSnapshot, lastGcScanAt = nil, 0
+	getDataSnapshot = function()
+		if ClientDataService and ClientDataService.GetStore then
+			local ok, store = pcall(ClientDataService.GetStore)
+			if ok and store then
+				local okG, snap = pcall(function() return store:get() end)
+				if okG and snap then return snap end
 			end
 		end
+		if cachedGcSnapshot and type(rawget(cachedGcSnapshot, "Champions")) == "table" then
+			return cachedGcSnapshot
+		end
+		if (os.clock() - lastGcScanAt) < 5 then
+			return nil
+		end
+		lastGcScanAt = os.clock()
+		if type(getgc) == "function" then
+			local okGc, gc = pcall(getgc, true)
+			if okGc and type(gc) == "table" then
+				for _, v in ipairs(gc) do
+					if type(v) == "table" and type(rawget(v, "Champions")) == "table" and type(rawget(v, "Items")) == "table" and rawget(v, "EquippedChampions") ~= nil then
+						cachedGcSnapshot = v
+						return v
+					end
+				end
+			end
+		end
+		return nil
 	end
-	return nil
 end
 
 local function getDefaultBoonPriority()
@@ -446,13 +475,35 @@ local PERSIST_KEYS = {
 	"autoReturnPostRun","autoExecuteOnTeleport","afkBlackScreen","afkSessionSeconds","afkEarnedGems","afkEarnedGold","afkEarnedMedals","afkLastGems","afkLastGold","afkLastMedals","webhookEnabled","webhookRaidDrops","webhookUrl","webhookInterval","lastWebhookUnix",
 }
 
+local fs = {}
+function fs.isFile(path)
+	if type(isfile) ~= "function" then return false end
+	local ok, res = pcall(isfile, path)
+	return ok and res == true
+end
+function fs.readFile(path)
+	if type(readfile) ~= "function" then return nil end
+	local ok, res = pcall(readfile, path)
+	return (ok and type(res) == "string") and res or nil
+end
+function fs.ensureCfgFolder()
+	if type(isfolder) == "function" then
+		local ok, exists = pcall(isfolder, CFG_FOLDER)
+		if ok and exists then return true end
+	end
+	if type(makefolder) == "function" then
+		return pcall(makefolder, CFG_FOLDER)
+	end
+	return false
+end
+
 local function saveConfig()
-	if not writefile then return false, "writefile unavailable" end
-	if makefolder then pcall(makefolder, CFG_FOLDER) end
+	if type(writefile) ~= "function" then return false, "writefile unavailable" end
+	fs.ensureCfgFolder()
 	local out = {}
-	if isfile and readfile and isfile(CFG_PATH) then
-		local okR, raw = pcall(readfile, CFG_PATH)
-		if okR and type(raw) == "string" and raw ~= "" then
+	if fs.isFile(CFG_PATH) then
+		local raw = fs.readFile(CFG_PATH)
+		if raw and raw ~= "" then
 			local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
 			if okD and type(dec) == "table" then out = dec end
 		end
@@ -473,8 +524,10 @@ function state._applyConfigTable(dec)
 	if type(state.desertEnemies) ~= "table" then state.desertEnemies = {} end
 	if type(state.selectedEnemies) ~= "table" then state.selectedEnemies = {} end
 	if state.activeTab == "Traits" or state.activeTab == "Units" then state.activeTab = "Farm" end
-	if tonumber(state.raidCooldownUnixEnd) and state.raidCooldownUnixEnd > os.time() then
-		state.raidCooldownEnd = os.clock() + (state.raidCooldownUnixEnd - os.time())
+	local cdEnd = tonumber(state.raidCooldownUnixEnd)
+	if cdEnd and cdEnd > os.time() then
+		state.raidCooldownUnixEnd = cdEnd
+		state.raidCooldownEnd = os.clock() + (cdEnd - os.time())
 	else
 		state.raidCooldownUnixEnd = 0
 		state.raidCooldownEnd = 0
@@ -527,9 +580,9 @@ function state._applyConfigTable(dec)
 end
 
 local function loadConfig()
-	if not (isfile and readfile and isfile(CFG_PATH)) then return false end
-	local okR, raw = pcall(readfile, CFG_PATH)
-	if not okR or type(raw) ~= "string" or raw == "" then return false end
+	if not fs.isFile(CFG_PATH) then return false end
+	local raw = fs.readFile(CFG_PATH)
+	if not raw or raw == "" then return false end
 	local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
 	if not okD or type(dec) ~= "table" then return false end
 	return state._applyConfigTable(dec)
@@ -622,14 +675,16 @@ function state.getOfferedRaidCandidates()
 end
 
 state.syncRaidMapSettings()
-loadConfig()
+pcall(loadConfig)
 
 function state.restoreIdentity()
 	if not state.needsElevatedUi then return end
 	local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
 	local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
 	if type(setId) == "function" then
-		if type(getId) ~= "function" or (getId() or 0) < 8 then
+		local okG, cur = false, nil
+		if type(getId) == "function" then okG, cur = pcall(getId) end
+		if not okG or type(cur) ~= "number" or cur < 7 then
 			pcall(setId, 8)
 		end
 	end
@@ -645,6 +700,12 @@ do
 				task.wait(0.03)
 				VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.RightControl, false, game)
 			end)
+		else
+			pcall(function()
+				local vu = game:GetService("VirtualUser")
+				vu:CaptureController()
+				vu:ClickButton2(Vector2.new())
+			end)
 		end
 	end
 	table.insert(state.connections, LocalPlayer.Idled:Connect(pulseAntiAfk))
@@ -657,31 +718,36 @@ do
 end
 
 local function queueTeleportReload()
-	local qFunc = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
-	if not qFunc then return false end
+	local qFunc = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+	if type(qFunc) ~= "function" then return false end
 	local env = (getgenv and getgenv()) or _G
 	local key = tostring(game.PlaceId) .. ":" .. tostring(game.JobId)
 	if env.__ACX_TP_KEY == key then return true end
-	env.__ACX_TP_KEY = key
-	return pcall(qFunc, [[task.spawn(function()
+	local ok, err = pcall(qFunc, [[task.spawn(function()
 		repeat task.wait(0.25) until game:IsLoaded()
 		local lp = game:GetService("Players").LocalPlayer or game:GetService("Players").PlayerAdded:Wait()
-		if not lp.Character then lp.CharacterAdded:Wait() end
 		task.wait(1.0)
 		local src = nil
-		if isfile and readfile and isfile("ACXStudio/autofarm_main.luau") then
-			src = readfile("ACXStudio/autofarm_main.luau")
-		else
+		if type(isfile) == "function" and type(readfile) == "function" then
+			local okF, hasF = pcall(isfile, "ACXStudio/autofarm_main.luau")
+			if okF and hasF then
+				local okR, body = pcall(readfile, "ACXStudio/autofarm_main.luau")
+				if okR and type(body) == "string" and #body > 100 then src = body end
+			end
+		end
+		if not src then
 			local okH, body = pcall(function()
 				return game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/autofarm_main.luau")
 			end)
 			if okH and type(body) == "string" and #body > 100 then src = body end
 		end
-		if src then
-			local fn = loadstring(src)
-			if fn then pcall(fn) end
+		if src and type(loadstring) == "function" then
+			local okL, fn = pcall(loadstring, src)
+			if okL and type(fn) == "function" then pcall(fn) end
 		end
 	end)]])
+	if ok then env.__ACX_TP_KEY = key end
+	return ok, err
 end
 
 local function syncAutoExecuteSetup()
@@ -818,7 +884,7 @@ end
 
 local function retreatUnits()
 	if not state.autoRetreatOnStop then return end
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local r = net and net:FindFirstChild("RetreatUnits")
 	if r and r:IsA("RemoteEvent") then pcall(function() r:FireServer() end) end
 end
@@ -827,7 +893,7 @@ local function ensureWorldTravel(targetWorld, statusLabel)
 	if not state.autoWorldTravel or not targetWorld or targetWorld == "All" then return end
 	if LocalPlayer:GetAttribute("OverworldWorldId") == targetWorld or (os.clock() - state.lastTravelAttempt) < 3 then return end
 	state.lastTravelAttempt = os.clock()
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local tr = net and net:FindFirstChild("Overworld_Travel")
 	if tr and tr:IsA("RemoteFunction") then
 		if statusLabel then statusLabel.Text = "  Traveling to " .. targetWorld .. "..." end
@@ -838,13 +904,19 @@ end
 
 local function triggerPrompt(prompt)
 	if not prompt or typeof(prompt) ~= "Instance" or not prompt:IsA("ProximityPrompt") or not prompt:IsDescendantOf(workspace) then return end
-	if fireproximityprompt then pcall(fireproximityprompt, prompt)
-	else pcall(function() prompt:InputHoldBegin() task.wait(math.max(prompt.HoldDuration, 0.05)) prompt:InputHoldEnd() end) end
+	local ok = (type(fireproximityprompt) == "function") and pcall(fireproximityprompt, prompt)
+	if not ok then
+		pcall(function() prompt:InputHoldBegin() task.wait(math.max(prompt.HoldDuration, 0.05)) prompt:InputHoldEnd() end)
+	end
 end
 
 local function clickGuiButton(btn)
 	if not btn or not btn:IsA("GuiButton") then return false end
-	if firesignal then pcall(firesignal, btn.Activated) pcall(firesignal, btn.MouseButton1Click) return true end
+	if type(firesignal) == "function" then
+		local ok1 = pcall(firesignal, btn.Activated)
+		local ok2 = pcall(firesignal, btn.MouseButton1Click)
+		if ok1 or ok2 then return true end
+	end
 	return false
 end
 
@@ -1046,7 +1118,7 @@ local function isGemChest(chestInst, chestId)
 end
 
 local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemOnly, eventFilter)
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local openRemote = net and net:FindFirstChild("OpenChest")
 	if not openRemote then return 0 end
 	local function allowed(inst)
@@ -1111,6 +1183,13 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemO
 			-- Travel can yield long enough for a team, claimant or chest to change.
 			local ready, liveId = isChestEligible(inst, allowKeyChests)
 			if not ready or liveId ~= cid or not allowed(inst) then continue end
+			if (workspace:GetAttribute("GamemodeId") or "") == "dungeon" then
+				local _, _, postHrp = getCharacterParts()
+				local postPos = (postHrp and findChestPosition(inst, postHrp.Position)) or pos
+				if not postHrp or not postPos or (postHrp.Position - postPos).Magnitude > 18 then
+					continue
+				end
+			end
 			if not eventFilter then
 				for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
 			elseif (hrp.Position - pos).Magnitude > 14 or not state.eventTeamReady() then
@@ -1176,7 +1255,7 @@ end
 function state.switchToTeamSlot(slotIdx)
 	local idx = tonumber(slotIdx)
 	if not idx or idx < 1 or idx > 5 then return false end
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local sw = net and (net:FindFirstChild("LoadTeam") or net:FindFirstChild("SwitchTeam"))
 	if not sw then return false end
 	local sent = pcall(function() sw:FireServer(idx) end)
@@ -1364,7 +1443,7 @@ local function equipBestBaseStatsAction(statusLabel, silent)
 	if same then if not silent and statusLabel then statusLabel.Text = "  Units: Already wearing best base team!" end return end
 	local rem = ReplicatedStorage:FindFirstChild("Network") and ReplicatedStorage.Network:FindFirstChild("SetEquippedChampions")
 	if rem then
-		rem:FireServer(best)
+		pcall(function() rem:FireServer(best) end)
 		if statusLabel then
 			local names = {}
 			for _, u in ipairs(best) do local c = snap.Champions[u] if c then table.insert(names, (getChampionInfo(c.id))) end end
@@ -1669,7 +1748,7 @@ end
 
 -- Network Listeners
 do
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local ItemDefsMod = safeRequire(Shared and Shared:FindFirstChild("ItemDefs"))
 	local function resolveItemName(rawId)
 		local idStr = tostring(rawId or "Item")
@@ -1830,7 +1909,7 @@ end
 
 local function executeTeleport(entry, statusLabel)
 	if not entry then if statusLabel then statusLabel.Text = "  Teleport: Select a destination" end return end
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	if entry.kind == "world" then
 		local tr = net and net:FindFirstChild("Overworld_Travel")
 		if tr and tr:IsA("RemoteFunction") then
@@ -2652,7 +2731,7 @@ local function engageEnemyModel(model, targetHRP)
 					local okH, hf = pcall(ECS.HostileFocus.resolve)
 					if okH and hf and hf.packSet and hf.packSet[pack] then alreadyFocused = true end
 				end
-				local net = ReplicatedStorage:FindFirstChild("Network")
+				local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 				local ep = net and net:FindFirstChild("EngagePack")
 				if ep then
 					engagedByEcs = true
@@ -2853,7 +2932,7 @@ local function useChampionAbilities()
 			local ok = ClientChampionAbilityService and ClientChampionAbilityService.ActivateBySlotIndex and pcall(ClientChampionAbilityService.ActivateBySlotIndex, slot)
 			if not ok then
 				local kc = CHOICES.SLOT_KEYCODES[slot]
-				if kc then pcall(function() VirtualInputManager:SendKeyEvent(true, kc, false, game) task.wait(0.02) VirtualInputManager:SendKeyEvent(false, kc, false, game) end) end
+				if VirtualInputManager and kc then pcall(function() VirtualInputManager:SendKeyEvent(true, kc, false, game) task.wait(0.02) VirtualInputManager:SendKeyEvent(false, kc, false, game) end) end
 			end
 		end
 	end
@@ -3110,7 +3189,7 @@ local function runAutoGetQuests(statusLabel)
 			end
 		end
 		if #targets == 0 then if statusLabel then statusLabel.Text = "  Quests: No matching NPCs" end return end
-		local net = ReplicatedStorage:FindFirstChild("Network")
+		local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 		local accR, clR = net and net:FindFirstChild("AcceptNpcQuest"), net and net:FindFirstChild("ClaimQuest")
 		local function nextQuestForNpc(nid)
 			if not QuestsConfig or not QuestsConfig.getAllLines then return nil end
@@ -3161,7 +3240,7 @@ local recordPreRunServer
 local function executeFullQuestObjective(obj, statusLabel)
 	local _, _, hrp = getCharacterParts()
 	if not hrp then return false end
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	if obj.kind == "turn_in" then
 		statusLabel.Text = "  Quest [Turn In]: " .. (obj.heading ~= "" and obj.heading or obj.text)
 		local clR = net and net:FindFirstChild("ClaimQuest")
@@ -3586,7 +3665,7 @@ local function findUnactivatedDungeonEnemy(originPos)
 		elseif bestD < (state._dungeonUnactDist or math.huge) - 3 then
 			state._dungeonUnactAt = now
 			state._dungeonUnactDist = bestD
-		elseif (now - (state._dungeonUnactAt or now)) >= 6.0 then
+		elseif (now - (state._dungeonUnactAt or now)) >= 14.0 then
 			blocked[bestM] = now + 15
 			state._dungeonUnactTarget = nil
 			return nil, math.huge
@@ -3598,14 +3677,21 @@ local function findUnactivatedDungeonEnemy(originPos)
 end
 
 local function findDungeonGatePrompt()
-	local bestPrompt, bestPos
+	local _, _, hrp = getCharacterParts()
+	local origin = hrp and hrp.Position
+	local bestPrompt, bestPos, bestDist = nil, nil, math.huge
+	local function consider(pr, fallbackInst)
+		if pr and pr.Enabled then
+			local pos = getPromptPosition(pr) or findInstancePosition(fallbackInst)
+			local d = (origin and pos) and (pos - origin).Magnitude or 0
+			if not bestPrompt or d < bestDist then
+				bestPrompt, bestPos, bestDist = pr, pos, d
+			end
+		end
+	end
 	for _, g in ipairs(CollectionService:GetTagged("DungeonBossGate")) do
 		local pr = g:IsA("ProximityPrompt") and g or g:FindFirstChildWhichIsA("ProximityPrompt", true)
-		if pr and pr.Enabled then
-			bestPrompt = pr
-			bestPos = getPromptPosition(pr) or findInstancePosition(g)
-			break
-		end
+		consider(pr, g)
 	end
 	if not bestPrompt then
 		local maps = workspace:FindFirstChild("Maps")
@@ -3613,12 +3699,7 @@ local function findDungeonGatePrompt()
 		local passages = primary and primary:FindFirstChild("Passages")
 		if passages then
 			for _, p in ipairs(passages:GetChildren()) do
-				local pr = p:FindFirstChildWhichIsA("ProximityPrompt", true)
-				if pr and pr.Enabled then
-					bestPrompt = pr
-					bestPos = getPromptPosition(pr) or findInstancePosition(p)
-					break
-				end
+				consider(p:FindFirstChildWhichIsA("ProximityPrompt", true), p)
 			end
 		end
 	end
@@ -3650,7 +3731,7 @@ local function getDungeonAreaCenter(area, fallbackY)
 	return nil
 end
 
-local function findDungeonBossArena(originY)
+local function findDungeonBossArenaInstance()
 	local maps = workspace:FindFirstChild("Maps")
 	local primary = maps and maps:FindFirstChild("primary")
 	local arenas = primary and primary:FindFirstChild("Arenas")
@@ -3658,23 +3739,29 @@ local function findDungeonBossArena(originY)
 	local passages = primary:FindFirstChild("Passages")
 	local bossSeal = passages and passages:FindFirstChild("BossSeal")
 	local sealPos = bossSeal and findInstancePosition(bossSeal)
-	local bestPos, bestScore = nil, math.huge
+	local bestArena, bestScore = nil, math.huge
 	for _, a in ipairs(arenas:GetChildren()) do
-		local pos = getDungeonAreaCenter(a, originY)
+		if a.Name:lower():find("boss") then return a end
+		local pos = getDungeonAreaCenter(a, 0)
 		if pos then
-			if a.Name:lower():find("boss") then return pos end
 			if sealPos then
-				local d = (pos - sealPos).Magnitude
+				local dx, dz = pos.X - sealPos.X, pos.Z - sealPos.Z
+				local d = math.sqrt(dx * dx + dz * dz)
 				if d < bestScore then
 					bestScore = d
-					bestPos = pos
+					bestArena = a
 				end
 			else
-				bestPos = pos
+				bestArena = a
 			end
 		end
 	end
-	return bestPos
+	return bestArena
+end
+
+local function findDungeonBossArena(originY)
+	local bossArena = findDungeonBossArenaInstance()
+	return bossArena and getDungeonAreaCenter(bossArena, originY) or nil
 end
 
 local function nextDungeonArea(originPos)
@@ -3686,6 +3773,7 @@ local function nextDungeonArea(originPos)
 		visited = {}
 		state._dungeonVisitedAreas = visited
 	end
+	local bossArena = findDungeonBossArenaInstance()
 	local now = os.clock()
 	for _ = 1, 20 do
 		local bestArea, bestPos, bestDist = nil, nil, math.huge
@@ -3693,7 +3781,7 @@ local function nextDungeonArea(originPos)
 			local folder = primary:FindFirstChild(folderName)
 			if folder then
 				for _, area in ipairs(folder:GetChildren()) do
-					if not visited[area] and not area.Name:lower():find("boss") then
+					if not visited[area] and area ~= bossArena and not area.Name:lower():find("boss") then
 						local pos = getDungeonAreaCenter(area, originPos.Y)
 						if pos then
 							local dx, dz = pos.X - originPos.X, pos.Z - originPos.Z
@@ -3738,7 +3826,8 @@ end
 
 recordPreRunServer = function()
 	state.preRunPlaceId, state.preRunJobId = game.PlaceId, game.JobId
-	local isX = (type(identifyexecutor) == "function" and tostring(identifyexecutor()):lower():find("xeno") ~= nil)
+	local okEx, exName = pcall(function() return type(identifyexecutor) == "function" and identifyexecutor() or "" end)
+	local isX = (okEx and tostring(exName):lower():find("xeno") ~= nil)
 	state.preRunIsPrivate = (not isX) and (game.PrivateServerId ~= "" or game.PrivateServerOwnerId ~= 0) or false
 	saveConfig()
 end
@@ -3992,7 +4081,7 @@ local function engageWaveEnemy(target, statusLabel, prefix)
 	local isDungeon = (prefix == "[Dungeon]") or ((workspace:GetAttribute("GamemodeId") or "") == "dungeon")
 	if dist > state.engageRange then
 		if isDungeon and state.dungeonMoveTo then
-			state.dungeonMoveTo(hrp, goalCF.Position)
+			state.dungeonMoveTo(hrp, tH.Position)
 		else
 			moveToCFrame(hrp, goalCF, false)
 		end
@@ -4046,13 +4135,24 @@ local function computeDungeonPath(startPos, targetPos, char)
 				while i < #raw do
 					local anchor = raw[i].Position + Vector3.new(0, 3, 0)
 					local furthest = i + 1
-					for j = math.min(#raw, i + 10), i + 2, -1 do
+					for j = math.min(#raw, i + 5), i + 2, -1 do
 						local cand = raw[j].Position + Vector3.new(0, 3, 0)
 						local d = cand - anchor
-						local hit = workspace:Raycast(anchor, d, rp)
-						if not (hit and hit.Instance and hit.Instance.CanCollide and (hit.Position - cand).Magnitude > 2) then
-							furthest = j
-							break
+						if d.Magnitude > 0.1 then
+							local side = d.Unit:Cross(Vector3.new(0, 1, 0))
+							side = (side.Magnitude > 0.01) and side.Unit or Vector3.new(1, 0, 0)
+							local clear = true
+							for _, lat in ipairs({ Vector3.zero, side * 2.2, -side * 2.2 }) do
+								local hit = workspace:Raycast(anchor + lat, d, rp)
+								if hit and hit.Instance and hit.Instance.CanCollide and (hit.Position - (cand + lat)).Magnitude > 2 then
+									clear = false
+									break
+								end
+							end
+							if clear then
+								furthest = j
+								break
+							end
 						end
 					end
 					table.insert(pts, raw[furthest].Position + Vector3.new(0, 3, 0))
@@ -4110,26 +4210,32 @@ function state.dungeonMoveTo(hrp, targetPos)
 	local now = os.clock()
 	local goalChanged = (not state._dungeonPathGoal) or ((state._dungeonPathGoal - targetPos).Magnitude > 10)
 	local stale = (now - (state._dungeonPathAt or 0)) >= 3.0
-	if goalChanged or stale or not state._dungeonPathWaypoints then
+	local failedRecently = (not goalChanged) and (state._dungeonPathFailedAt or 0) > 0 and (now - state._dungeonPathFailedAt) < 2.0
+	if not failedRecently and (goalChanged or stale or not state._dungeonPathWaypoints) then
 		state._dungeonPathGoal = targetPos
 		state._dungeonPathAt = now
 		local pts = computeDungeonPath(hrp.Position, targetPos, char)
 		if pts and #pts > 0 then
+			state._dungeonPathFailedAt = 0
 			state._dungeonPathWaypoints = pts
-			state._dungeonPathIdx = 2
+			state._dungeonPathIdx = (#pts > 1) and 2 or 1
 			state._dungeonMoveActive = true
 		else
+			state._dungeonPathFailedAt = now
 			state._dungeonPathWaypoints = nil
+			state._dungeonPathIdx = nil
 			state._dungeonMoveActive = false
 			hum:MoveTo(targetPos)
 		end
-	else
+	elseif state._dungeonPathWaypoints then
 		state._dungeonMoveActive = true
+	else
+		hum:MoveTo(targetPos)
 	end
 end
 
 -- Champion City event
-do
+(function()
 	-- Roblox event 4208903805609312906 advertises hourly attacks within this
 	-- UTC window. The exact minute is an estimate until a live marker appears.
 	local startUtc, endUtc = 1798177800, 1798264200
@@ -4304,16 +4410,37 @@ do
 		if run and run.walker and run.walker.Parent then run.walker:Move(Vector3.zero) end
 	end
 
+	local function isInYetiDen()
+		local gmNow = workspace:GetAttribute("GamemodeId")
+		local mapNow = workspace:GetAttribute("MapId")
+		local owNow = LocalPlayer:GetAttribute("OverworldWorldId")
+		if gmNow == "hub_boss" or mapNow == "yeti_den" or owNow == "yeti_den" then
+			return true
+		end
+		local maps = workspace:FindFirstChild("Maps")
+		local den = maps and maps:FindFirstChild("yeti_den")
+		if den then
+			local _, _, hrp = getCharacterParts()
+			if hrp and isModelInWorld(hrp, "yeti_den") then
+				return true
+			end
+		end
+		return false
+	end
+
 	local function enterCity(label)
 		local now = os.clock()
+		if isInYetiDen() or (run and run.enteredYeti) then
+			return
+		end
 		if LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" then
-			if not run.travelAt or (now - run.travelAt) >= 3 then
+			if not run.travelAt or (now - run.travelAt) >= 6 then
 				run.travelAt = now
 				state.eventStatus = "Traveling to Champion City for King Yeti"
 				if label then pcall(function() label.Text = "  [Event] Traveling to Champion City..." end) end
 				local ok = ClientHubWarpService and ClientHubWarpService.Warp and pcall(ClientHubWarpService.Warp, "Summon")
 				if not ok then
-					local net = ReplicatedStorage:FindFirstChild("Network")
+					local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 					local hw = net and net:FindFirstChild("HubWarp_Request")
 					if hw and hw:IsA("RemoteFunction") then ok = pcall(function() hw:InvokeServer("Summon") end) end
 					if not ok then
@@ -4339,19 +4466,26 @@ do
 		cancelActiveTween()
 		local check = nextCheck()
 		local windowOpen = isYetiWindowOpen() or (check ~= nil and check <= os.time())
-		if windowOpen and (now - lastPortalEnterAttempt) >= 2.0 then
+		if windowOpen and (now - lastPortalEnterAttempt) >= 2.5 then
 			lastPortalEnterAttempt = now
 			state.eventStatus = "Entering King Yeti Boss..."
 			if label then pcall(function() label.Text = "  [Event] Entering King Yeti..." end) end
+			local entered = false
 			if ClientHubBossService and ClientHubBossService.Enter then
-				pcall(ClientHubBossService.Enter)
+				local okE = pcall(ClientHubBossService.Enter)
+				if okE then entered = true end
 			end
-			local net = ReplicatedStorage:FindFirstChild("Network")
-			local hbEnter = net and net:FindFirstChild("HubBoss_Enter")
-			if hbEnter and hbEnter:IsA("RemoteFunction") then
-				pcall(function() hbEnter:InvokeServer() end)
+			if not entered then
+				local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
+				local hbEnter = net and net:FindFirstChild("HubBoss_Enter")
+				if hbEnter and hbEnter:IsA("RemoteFunction") then
+					local okI = pcall(function() return hbEnter:InvokeServer() end)
+					if okI then entered = true end
+				end
 			end
-			if entrance and entrance.Parent then
+			if isInYetiDen() and run then
+				run.enteredYeti = true
+			elseif entrance and entrance.Parent then
 				local center = findInstancePosition(entrance)
 				if center and hum then hum:MoveTo(center) end
 			end
@@ -4388,7 +4522,7 @@ do
 		if not standing then markerUntil = nil
 		elseif not markerUntil then markerUntil = os.clock() + 20 end
 		for _, enemy in ipairs(collectEnemyModels()) do
-			if eventIdentity(enemy) and inCity(enemy) then
+			if eventIdentity(enemy) and (inCity(enemy) or isInYetiDen() or isModelInWorld(enemy, "yeti_den")) then
 				spotted = enemy
 				break
 			end
@@ -4801,7 +4935,7 @@ do
 	end
 
 	function state.eventStep(gm, label)
-		local isYetiArena = (gm == "hub_boss") or (workspace:GetAttribute("MapId") == "yeti_den")
+		local isYetiArena = isInYetiDen()
 		if isYetiArena and state.autoEvent then
 			state.eventBusy = true
 			local _, _, hrp = getCharacterParts()
@@ -4856,7 +4990,7 @@ do
 						if state.autoExecuteOnTeleport then queueTeleportReload() end
 						saveConfig()
 						if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(label) then return true end
-						local net = ReplicatedStorage:FindFirstChild("Network")
+						local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 						local lr = net and net:FindFirstChild("MatchResults_LeaveRun")
 						if lr then pcall(function() lr:FireServer() end) end
 						if ClientMatchResultsService and ClientMatchResultsService.RequestLeaveMatch then
@@ -4902,7 +5036,7 @@ do
 			state.eventBusy = true
 			state.currentTarget, state.clickedTarget = nil, nil
 			cancelActiveTween()
-			retreatUnits()
+			if not isInYetiDen() then retreatUnits() end
 		end
 		if not run.lootAt and not isEnemyAlive(run.target) then
 			observe()
@@ -4968,7 +5102,7 @@ do
 		end
 		return true
 	end
-end
+end)()
 
 local function getDefenseWave()
 	for _, source in ipairs({ workspace, LocalPlayer }) do
@@ -5022,7 +5156,7 @@ local function handleRaidIntermission(statusLabel)
 		end
 	end
 	if not data then return false end
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local uidStr = tostring(LocalPlayer.UserId)
 	local alreadyVoted = (state.lastIntermissionVoted == voteKey) or (type(data.votes) == "table" and data.votes[uidStr] ~= nil) or (data.chosen ~= nil)
 	local alreadyReady = (type(data.ready) == "table" and data.ready[uidStr] == true)
@@ -5051,7 +5185,7 @@ local function handleRaidIntermission(statusLabel)
 end
 
 local function skipStageCutscenesStep()
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local cont = net and net:FindFirstChild("StageScene_Continue")
 	local anyG = false
 	for _, gui in ipairs(PlayerGui:GetChildren()) do
@@ -5193,7 +5327,7 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 			if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
 			if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 12 then return true end
 			state.matchVoteCastAt = os.clock()
-			local net = ReplicatedStorage:FindFirstChild("Network")
+			local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 			local lr = net and net:FindFirstChild("MatchResults_LeaveRun")
 			if lr then pcall(function() lr:FireServer() end) end
 			if ClientMatchResultsService and ClientMatchResultsService.RequestLeaveMatch then
@@ -5399,7 +5533,7 @@ function state.warpToChampionCity(statusLabel)
 	if LocalPlayer:GetAttribute("OverworldWorldId") == "champion_city" then return false end
 	local ok = ClientHubWarpService and ClientHubWarpService.Warp and pcall(ClientHubWarpService.Warp, "Summon")
 	if not ok then
-		local net = ReplicatedStorage:FindFirstChild("Network")
+		local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 		local hw = net and net:FindFirstChild("HubWarp_Request")
 		if hw and hw:IsA("RemoteFunction") then
 			ok = pcall(function() hw:InvokeServer("Summon") end)
@@ -5445,12 +5579,7 @@ local function stepAutoRaidAndStage(statusLabel)
 		state.switchToTeamSlot(state._raidPrevTeamSlot)
 		state._raidPrevTeamSlot = nil
 	end
-	if gm ~= "dungeon" then
-		if state.stopDungeonMove then state.stopDungeonMove() end
-		if state._dungeonPrevTeamSlot then
-			state.switchToTeamSlot(state._dungeonPrevTeamSlot)
-			state._dungeonPrevTeamSlot = nil
-		end
+	local function resetDungeonRunState()
 		state._dungeonVisitedAreas = nil
 		state._dungeonAreaCenters = nil
 		state._dungeonAreaTarget = nil
@@ -5463,6 +5592,16 @@ local function stepAutoRaidAndStage(statusLabel)
 		state._dungeonPathWaypoints = nil
 		state._dungeonPathIdx = nil
 		state._dungeonPathAt = 0
+		state._dungeonPathFailedAt = 0
+		state._dungeonVoteHandledAt = nil
+	end
+	if gm ~= "dungeon" then
+		if state.stopDungeonMove then state.stopDungeonMove() end
+		if state._dungeonPrevTeamSlot then
+			state.switchToTeamSlot(state._dungeonPrevTeamSlot)
+			state._dungeonPrevTeamSlot = nil
+		end
+		resetDungeonRunState()
 	end
 	if gm == "raid" and state.autoRaid then
 		if (state.autoOpenChests or state.autoOpenChest) and (os.clock() - state.lastChestCheck) >= 1.5 then
@@ -5596,38 +5735,44 @@ local function stepAutoRaidAndStage(statusLabel)
 	end
 	if gm == "dungeon" and state.autoDungeon then
 		if state.dungeonAutoChests and (os.clock() - state.lastChestCheck) >= 1.5 then
-			state.lastChestCheck = os.clock()
-			if state.dungeonChestSwapTeam and state.hasEligibleChest("All", state.openKeyChests) then
-				local targetSlot = tonumber(state.dungeonLootTeamSlot) or 2
-				local prevSlot = state.getActiveTeamSlot()
-				if prevSlot and prevSlot ~= targetSlot then
-					state._dungeonPrevTeamSlot = prevSlot
-					if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Switching to 2x Loot Team #" .. tostring(targetSlot) .. "..." end) end
-					state.switchToTeamSlot(targetSlot)
-					for _ = 1, 12 do
-						if state.getActiveTeamSlot() == targetSlot or not state.running then break end
-						task.wait(0.15)
+			local _, _, chestHrp = getCharacterParts()
+			local liveEnemy = (workspace:GetAttribute("RunOver") ~= true) and chestHrp and findNearestInstanceEnemy(chestHrp.Position, false)
+			if not liveEnemy then
+				state.lastChestCheck = os.clock()
+				if state.dungeonChestSwapTeam and state.hasEligibleChest("All", state.openKeyChests) then
+					local targetSlot = tonumber(state.dungeonLootTeamSlot) or 2
+					local prevSlot = state.getActiveTeamSlot()
+					if prevSlot and prevSlot ~= targetSlot then
+						state._dungeonPrevTeamSlot = prevSlot
+						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Switching to 2x Loot Team #" .. tostring(targetSlot) .. "..." end) end
+						state.switchToTeamSlot(targetSlot)
+						for _ = 1, 12 do
+							if state.getActiveTeamSlot() == targetSlot or not state.running then break end
+							task.wait(0.15)
+						end
+						if state.restoreIdentity then state.restoreIdentity() end
 					end
-					if state.restoreIdentity then state.restoreIdentity() end
-				end
-				openEligibleChests("All", state.openKeyChests, statusLabel)
-				if state._dungeonPrevTeamSlot then
-					task.wait(0.25)
-					if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Restoring Team #" .. tostring(state._dungeonPrevTeamSlot) .. "..." end) end
-					state.switchToTeamSlot(state._dungeonPrevTeamSlot)
-					for _ = 1, 10 do
-						if state.getActiveTeamSlot() == state._dungeonPrevTeamSlot or not state.running then break end
-						task.wait(0.15)
+					openEligibleChests("All", state.openKeyChests, statusLabel)
+					if state._dungeonPrevTeamSlot then
+						task.wait(0.25)
+						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Restoring Team #" .. tostring(state._dungeonPrevTeamSlot) .. "..." end) end
+						state.switchToTeamSlot(state._dungeonPrevTeamSlot)
+						for _ = 1, 10 do
+							if state.getActiveTeamSlot() == state._dungeonPrevTeamSlot or not state.running then break end
+							task.wait(0.15)
+						end
+						state._dungeonPrevTeamSlot = nil
+						if state.restoreIdentity then state.restoreIdentity() end
 					end
-					state._dungeonPrevTeamSlot = nil
-					if state.restoreIdentity then state.restoreIdentity() end
+				else
+					openEligibleChests("All", state.openKeyChests, statusLabel)
 				end
-			else
-				openEligibleChests("All", state.openKeyChests, statusLabel)
 			end
 		end
+		local hadMatchResults = (state.matchResultSeenAt or 0) > 0 or (state._dungeonVoteHandledAt or 0) > 0
 		if handleMatchResultsVote(statusLabel, "lobby", 5) then
-			if state.matchVoteCastAt and state.matchVoteCastAt > 0 then
+			if state.matchVoteCastAt and state.matchVoteCastAt > 0 and state._dungeonVoteHandledAt ~= state.matchVoteCastAt then
+				state._dungeonVoteHandledAt = state.matchVoteCastAt
 				if state.afterMatchVote == "lobby" then
 					state.autoDungeon = false
 				elseif state.autoExecuteOnTeleport then
@@ -5636,6 +5781,8 @@ local function stepAutoRaidAndStage(statusLabel)
 				saveConfig()
 			end
 			return
+		elseif hadMatchResults then
+			resetDungeonRunState()
 		end
 		if state.dungeonAutoEngage then
 			local _, _, hrp = getCharacterParts()
@@ -5652,7 +5799,15 @@ local function stepAutoRaidAndStage(statusLabel)
 					end
 					local unactM, unactD, unactPos = findUnactivatedDungeonEnemy(hrp.Position)
 					if unactM and unactPos then
-						state.dungeonMoveTo(hrp, unactPos)
+						if unactD <= (state.engageRange or 18) then
+							if state.stopDungeonMove then state.stopDungeonMove() end
+							local _, hum = getCharacterParts()
+							if hum then hum:MoveTo(hrp.Position) end
+							cancelActiveTween()
+							engageEnemyModel(unactM, unactM:FindFirstChild("HumanoidRootPart") or unactM.PrimaryPart)
+						else
+							state.dungeonMoveTo(hrp, unactPos)
+						end
 						if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Approaching %s (%.1f)", tostring(unactM.Name), unactD) end) end
 						return
 					end
@@ -5682,15 +5837,18 @@ local function stepAutoRaidAndStage(statusLabel)
 								cancelActiveTween()
 								if (os.clock() - (state.lastDungeonGateAt or 0)) >= 2.0 then
 									state.lastDungeonGateAt = os.clock()
-									state._dungeonGateOpened = true
 									triggerPrompt(pr)
-									local net = ReplicatedStorage:FindFirstChild("Network")
+									local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 									local og = net and net:FindFirstChild("Dungeon_OpenGate")
-									if og and og:IsA("RemoteEvent") then pcall(function() og:FireServer() end) end
+									if og then
+										if og:IsA("RemoteEvent") then pcall(function() og:FireServer() end)
+										elseif og:IsA("RemoteFunction") then pcall(function() og:InvokeServer() end) end
+									end
 								end
 								if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Opening Boss Gate..." end) end
 							end
 						else
+							state._dungeonGateOpened = true
 							local bossPos = findDungeonBossArena(hrp.Position.Y)
 							if bossPos and (Vector3.new(bossPos.X - hrp.Position.X, 0, bossPos.Z - hrp.Position.Z).Magnitude > 18) then
 								state.dungeonMoveTo(hrp, bossPos)
@@ -5758,7 +5916,7 @@ local function stepAutoRaidAndStage(statusLabel)
 		end
 		if (os.clock() - state.lastRaidAction) < 3.5 then return end
 		state.lastRaidAction = os.clock()
-		local net = ReplicatedStorage:FindFirstChild("Network")
+		local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 		local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
 		if state.syncRaidCooldown then state.syncRaidCooldown(true) end
 		if state.autoRaid and state.raidWaitFallbackFarm and (state.raidCooldownEnd or 0) > os.clock() and not state.raidWaitWarped then
@@ -5906,9 +6064,20 @@ local function stepAutoRaidAndStage(statusLabel)
 			end
 		elseif topTask == "autoDungeon" and state.autoDungeon and state.dungeonAutoStart and net then
 			if (os.clock() - (state.lastDungeonAction or 0)) >= 4 then
+				if state.eventHasPriority() then return end
 				state.lastDungeonAction = os.clock()
 				recordPreRunServer()
 				local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
+				local inDungeonLobby = type(curLob) == "table" and (
+					curLob.gamemodeId == "dungeon" or curLob.GamemodeId == "dungeon"
+					or curLob.mode == "dungeon" or curLob.kind == "dungeon"
+					or curLob.portalId == "dungeon" or curLob.dungeonId ~= nil
+				)
+				if curLob and not inDungeonLobby then
+					if net:FindFirstChild("Lobby_Leave") then pcall(function() net.Lobby_Leave:FireServer() end) end
+					task.wait(0.25)
+					curLob = nil
+				end
 				if not curLob then
 					if LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" and state.warpToChampionCity then
 						state.warpToChampionCity(statusLabel)
@@ -5921,29 +6090,66 @@ local function stepAutoRaidAndStage(statusLabel)
 					local altarPos = (prompt and getPromptPosition(prompt)) or (altar and findInstancePosition(altar))
 					local _, _, hrp = getCharacterParts()
 					if hrp and altarPos and (hrp.Position - altarPos).Magnitude > 14 then
-						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Moving to Dungeon Portal..." end) end
+						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Moving to Dungeon Altar..." end) end
 						moveToCFrame(hrp, CFrame.new(altarPos + Vector3.new(0, 2, 4)), true)
 						task.wait(0.15)
 					end
+					local dRank = tostring(state.dungeonRank or "E")
+					local dsSvc
+					if Client then
+						local m = Client:FindFirstChild("ClientDungeonSelectService", true)
+						if m then dsSvc = safeRequire(m) end
+					end
+					if dsSvc and dsSvc.Open then pcall(dsSvc.Open) end
 					if prompt and prompt.Enabled then triggerPrompt(prompt) end
-					if ClientLobbyService and ClientLobbyService.EnterPortal then
-						pcall(ClientLobbyService.EnterPortal, "dungeon")
-					elseif net:FindFirstChild("Lobby_EnterPortal") then
-						pcall(function() net.Lobby_EnterPortal:FireServer("dungeon") end)
+					task.wait(0.25)
+					local dsGui = PlayerGui and PlayerGui:FindFirstChild("DungeonSelect")
+					if dsGui then
+						local function fireBtn(btn)
+							if not btn then return false end
+							local fired = false
+							if getconnections then
+								pcall(function()
+									for _, conn in ipairs(getconnections(btn.Activated)) do conn:Fire() fired = true end
+								end)
+							end
+							if not fired then fired = clickGuiButton(btn) end
+							return fired
+						end
+						for _, d in ipairs(dsGui:GetDescendants()) do
+							if d:IsA("TextLabel") and d.Name == "Letter" and d.Text == dRank then
+								local rBtn = d:FindFirstAncestorWhichIsA("GuiButton")
+								if rBtn then fireBtn(rBtn) task.wait(0.15) break end
+							end
+						end
+						local sd = dsGui:FindFirstChild("SelectDungeon", true)
+						local sdBtn = sd and (sd:FindFirstChild("Button") or sd:FindFirstChildWhichIsA("GuiButton", true))
+						if sdBtn then fireBtn(sdBtn) end
 					end
 					task.wait(0.45)
 				end
 				local dId, dRank = state.dungeonId or "castle", state.dungeonRank or "E"
-				if ClientLobbyService and ClientLobbyService.SetChosenDungeon then
-					pcall(ClientLobbyService.SetChosenDungeon, dId, dRank)
-				elseif net:FindFirstChild("Lobby_SetChosenDungeon") then
-					pcall(function() net.Lobby_SetChosenDungeon:FireServer(dId, dRank) end)
+				local liveLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
+				local isReady = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.IsReady) and Fu.peek(ClientLobbyService.IsReady) == true
+				if type(liveLob) == "table" and (liveLob.countdownEndsAt ~= nil or isReady) then
+					if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Starting %s (Rank %s)...", tostring(dId), tostring(dRank)) end) end
+					return
 				end
-				task.wait(0.25)
+				local gd = type(liveLob) == "table" and liveLob.gamemodeData
+				if not (type(gd) == "table" and gd.dungeonId == dId and gd.dungeonRank == dRank) then
+					if ClientLobbyService and ClientLobbyService.SetChosenDungeon then
+						pcall(ClientLobbyService.SetChosenDungeon, dId, dRank)
+					elseif net:FindFirstChild("Lobby_SetChosenDungeon") then
+						pcall(function() net.Lobby_SetChosenDungeon:FireServer(dId, dRank) end)
+					end
+					task.wait(0.25)
+				end
 				if state.restoreIdentity then state.restoreIdentity() end
 				if state.eventHasPriority() then return end
-				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
-				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
+				if not isReady then
+					if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
+					elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
+				end
 				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Queuing %s (Rank %s)", tostring(dId), tostring(dRank)) end) end
 			end
 		end
@@ -5966,6 +6172,8 @@ local statusBadge
 local updateLiveLabels
 
 do
+local ui = {}
+;(function()
 local function addCorner(inst, r) Instance.new("UICorner", inst).CornerRadius = UDim.new(0, r or 8) return inst end
 local function addStroke(inst, c, trans)
 	local s = Instance.new("UIStroke", inst)
@@ -5991,56 +6199,79 @@ local function mkLbl(parent, pos, size, text, col, sz, wrap, font, alignX)
 	l.Parent = parent
 	return l
 end
+ui.addCorner, ui.addStroke, ui.uiTween, ui.mkLbl = addCorner, addStroke, uiTween, mkLbl
 
 local parentGui = PlayerGui
 do
-	local okCG, cg = pcall(function() return game:GetService("CoreGui") end)
-	if okCG and cg then parentGui = cg
+	local okH, hui = pcall(function() return gethui and gethui() end)
+	if okH and hui then
+		parentGui = hui
 	else
-		local okH, hui = pcall(function() return gethui and gethui() end)
-		if okH and hui then parentGui = hui end
+		local okCG, cg = pcall(game.GetService, game, "CoreGui")
+		if okCG and cg then parentGui = cg end
 	end
 end
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = EXISTING_GUI_NAME
 screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 if not pcall(function() screenGui.Parent = parentGui end) or not screenGui.Parent then screenGui.Parent = PlayerGui end
 state.needsElevatedUi = (screenGui.Parent ~= nil and not screenGui:IsDescendantOf(PlayerGui))
+ui.screenGui = screenGui
 
 local WINDOW_W, WINDOW_H = 664, 392
+ui.WINDOW_W, ui.WINDOW_H = WINDOW_W, WINDOW_H
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
 mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 mainFrame.Size, mainFrame.Position = UDim2.fromOffset(WINDOW_W, WINDOW_H), UDim2.fromScale(0.5, 0.5)
 mainFrame.BackgroundColor3, mainFrame.BackgroundTransparency, mainFrame.BorderSizePixel, mainFrame.ClipsDescendants, mainFrame.Parent = THEME.bg, 0.16, 0, true, screenGui
 addCorner(mainFrame, 14) addStroke(mainFrame, THEME.border, 0.84)
+ui.mainFrame = mainFrame
 local mainScale = Instance.new("UIScale", mainFrame)
+ui.mainScale = mainScale
 do
+	local camVpConn = nil
 	local function updateResponsiveScale()
 		local manualScale = tonumber(state.uiScale) or 0
 		if manualScale > 0 then
-			mainScale.Scale = math.clamp(manualScale, 0.50, 1.35)
+			mainScale.Scale = math.clamp(manualScale, 0.38, 1.35)
 			return
 		end
-		local cam = workspace.CurrentCamera
-		local vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+		local vp = screenGui.AbsoluteSize
+		if not vp or vp.X <= 0 or vp.Y <= 0 then
+			local cam = workspace.CurrentCamera
+			vp = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+		end
 		if vp.X > 0 and vp.Y > 0 then
-			mainScale.Scale = math.clamp(math.min((vp.X - 20) / WINDOW_W, (vp.Y - 20) / WINDOW_H, 1), 0.50, 1.0)
+			mainScale.Scale = math.clamp(math.min((vp.X - 20) / WINDOW_W, (vp.Y - 20) / WINDOW_H, 1), 0.38, 1.0)
+		end
+	end
+	local function bindCameraViewport()
+		if camVpConn then camVpConn:Disconnect() camVpConn = nil end
+		local cam = workspace.CurrentCamera
+		if cam then
+			camVpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale)
+			table.insert(state.connections, camVpConn)
 		end
 	end
 	state.updateUiScale = updateResponsiveScale
 	updateResponsiveScale()
-	if workspace.CurrentCamera then
-		table.insert(state.connections, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale))
-	end
+	table.insert(state.connections, screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateResponsiveScale))
+	table.insert(state.connections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		bindCameraViewport()
+		updateResponsiveScale()
+	end))
+	bindCameraViewport()
 end
 
 -- Floating Mobile Toggle Pill (Touch & Mouse draggable)
 local mobileToggleBtn = Instance.new("TextButton", screenGui)
 mobileToggleBtn.Name = "ZckMobileToggle"
 mobileToggleBtn.Size = UDim2.fromOffset(42, 42)
-mobileToggleBtn.Position = UDim2.new(0, 14, 0.5, -21)
+mobileToggleBtn.Position = UDim2.new(0, 14, 0, 72)
 mobileToggleBtn.BackgroundColor3 = THEME.bg
 mobileToggleBtn.BackgroundTransparency = 0.16
 mobileToggleBtn.Text = "Z"
@@ -6050,6 +6281,7 @@ mobileToggleBtn.TextSize = 16
 mobileToggleBtn.AutoButtonColor = false
 mobileToggleBtn.ZIndex = 90
 addCorner(mobileToggleBtn, 12) addStroke(mobileToggleBtn, THEME.accentSoft, 0.45)
+ui.mobileToggleBtn = mobileToggleBtn
 do
 	local grad = Instance.new("UIGradient", mainFrame)
 	grad.Color = ColorSequence.new(Color3.fromRGB(32, 36, 48), Color3.fromRGB(14, 16, 22))
@@ -6058,6 +6290,7 @@ end
 
 local header = Instance.new("Frame")
 header.Size, header.BackgroundColor3, header.BackgroundTransparency, header.BorderSizePixel, header.Parent = UDim2.new(1, 0, 0, 40), Color3.fromRGB(255,255,255), 0.96, 0, mainFrame
+ui.header = header
 local headerDiv = Instance.new("Frame", header)
 headerDiv.Position, headerDiv.Size, headerDiv.BackgroundColor3, headerDiv.BackgroundTransparency, headerDiv.BorderSizePixel = UDim2.new(0,0,1,-1), UDim2.new(1,0,0,1), THEME.border, 0.90, 0
 
@@ -6070,9 +6303,9 @@ local function mkTrafficDot(xPos, col, glyph)
 	d.MouseLeave:Connect(function() d.Text = "" end)
 	return d
 end
-local closeBtn = mkTrafficDot(14, THEME.red, "x")
-local minBtn = mkTrafficDot(34, THEME.amber, "-")
-local glassBtn = mkTrafficDot(54, THEME.green, "+")
+ui.closeBtn = mkTrafficDot(14, THEME.red, "x")
+ui.minBtn = mkTrafficDot(34, THEME.amber, "-")
+ui.glassBtn = mkTrafficDot(54, THEME.green, "+")
 
 mkLbl(header, UDim2.fromOffset(78, 0), UDim2.fromOffset(195, 40), "Zck Hub | ACX " .. SCRIPT_VERSION, THEME.text, 13, false, Enum.Font.GothamBold)
 
@@ -6132,11 +6365,13 @@ end
 
 local contentRoot = Instance.new("Frame")
 contentRoot.Position, contentRoot.Size, contentRoot.BackgroundTransparency, contentRoot.Parent = UDim2.fromOffset(0, 40), UDim2.new(1, 0, 1, -40), 1, mainFrame
+ui.contentRoot = contentRoot
 
 local sidebar = Instance.new("ScrollingFrame")
 sidebar.Position, sidebar.Size, sidebar.BackgroundColor3, sidebar.BackgroundTransparency, sidebar.BorderSizePixel = UDim2.fromOffset(10, 8), UDim2.new(0, 106, 1, -18), THEME.sidebar, 0.28, 0
 sidebar.ScrollBarThickness, sidebar.AutomaticCanvasSize, sidebar.CanvasSize, sidebar.Parent = 2, Enum.AutomaticSize.Y, UDim2.fromOffset(0,0), contentRoot
 addCorner(sidebar, 10) addStroke(sidebar, THEME.border, 0.88)
+ui.sidebar = sidebar
 do
 	local sbLayout = Instance.new("UIListLayout", sidebar) sbLayout.Padding = UDim.new(0, 4) sbLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	local sbPad = Instance.new("UIPadding", sidebar) sbPad.PaddingTop, sbPad.PaddingBottom, sbPad.PaddingLeft, sbPad.PaddingRight = UDim.new(0,7), UDim.new(0,7), UDim.new(0,7), UDim.new(0,7)
@@ -6144,9 +6379,11 @@ end
 
 local pageHolder = Instance.new("Frame")
 pageHolder.Position, pageHolder.Size, pageHolder.BackgroundTransparency, pageHolder.Parent = UDim2.fromOffset(126, 8), UDim2.new(1, -136, 1, -18), 1, contentRoot
+ui.pageHolder = pageHolder
 
 local activePopup = nil
 local function closeActiveDropdown() if activePopup then activePopup:Destroy() activePopup = nil end end
+ui.closeActiveDropdown = closeActiveDropdown
 
 local function createCard(parent, pos, size, scrollable)
 	local c = Instance.new(scrollable and "ScrollingFrame" or "Frame")
@@ -6239,7 +6476,7 @@ local function createDropdown(opts)
 		local popupH = tbH + listH + 4
 		local popup = Instance.new("Frame")
 		popup:SetAttribute("Owner", owner)
-		local popW = math.max(as.X / math.max(mainScale.Scale, 0.5), 220)
+		local popW = math.max(as.X / math.max(mainScale.Scale, 0.38), 220)
 		popup.Size = UDim2.fromOffset(popW, popupH)
 		local pScale = Instance.new("UIScale", popup)
 		pScale.Scale = mainScale.Scale
@@ -6350,9 +6587,15 @@ local function makeSubTabBtn(parent, holder, btnMap, viewMap, key, label, idx, t
 	end)
 	return v
 end
+ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown = createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown
+ui.pages, ui.tabButtons, ui.tabStrokes, ui.createTab, ui.makeSubTabBtn = pages, tabButtons, tabStrokes, createTab, makeSubTabBtn
+end)()
 
 -- 1. FARM PAGE
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local farmSubBar = Instance.new("Frame", pages.Farm) farmSubBar.Size, farmSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
 	local farmSubViews, farmSubBtns = {}, {}
 	if state.farmSubTab ~= "Combat" and state.farmSubTab ~= "Boss" then state.farmSubTab = "Combat" end
@@ -6430,10 +6673,13 @@ do
 	createToggleRow(bR, "Auto Open Chests (Anti-Robux)", UDim2.fromOffset(8,118), UDim2.new(1,-16,0,30), state.autoOpenChests, THEME.green, function(v) state.autoOpenChests=v end)
 	createToggleRow(bR, "Optional Key Chests (Safe)", UDim2.fromOffset(8,154), UDim2.new(1,-16,0,30), state.openKeyChests, THEME.amber, function(v) state.openKeyChests=v end)
 	createPrimaryButton(bR, "Open Eligible Chests Now", UDim2.fromOffset(8,192), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(function() local n=openEligibleChests(resolveWorldName(state.farmWorld), state.openKeyChests, statusBadge) if n==0 then statusBadge.Text="  Chests: None ready (Robux guarded)" end end) end)
-end
+end)()
 
 -- 2. QUESTS PAGE
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local qL, qR = createCard(pages.Quests, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true), createCard(pages.Quests, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	createStateButton(qL, "Full Auto Quest", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "fullAutoQuest", function(on) if not on then cancelActiveTween() state.currentTarget=nil state.clickedTarget=nil retreatUnits() statusBadge.Text="  Idle" end end)
 	uiRefs.questMapDropdown = createDropdown({ parent=qL, title="Quest Map", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="questMap", getItems=getWorldChoices, getDisplayText=function() return state.questMap=="Current" and ("Current ("..resolveWorldName("Current")..")") or state.questMap end })
@@ -6450,10 +6696,13 @@ do
 	createToggleRow(qR, "Include Stage Quests", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.includeStageQuests, THEME.amber, function(v) state.includeStageQuests=v end)
 	createToggleRow(qR, "Auto NPC Travel", UDim2.fromOffset(8,152), UDim2.new(1,-16,0,30), state.autoNpcTravel, THEME.green, function(v) state.autoNpcTravel=v end)
 	mkLbl(qR, UDim2.fromOffset(10,190), UDim2.new(1,-20,0,90), "Checks QuestTracker first; if none accepted, travels to NPCs. Supports kill, collect, find, meet NPC, repair, boss & daily/weekly/stage quests.", THEME.muted, 11, true)
-end
+end)()
 
 -- 3. WORLD PAGE (Teleports & Auto Merchants)
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local wL, wR = createCard(pages.World, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(pages.World, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	local selTp, tpDestDrop = nil, nil
 	createDropdown({ parent=wL, title="TP Group", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,30), multi=false, getItems=function() return CHOICES.TP_CATEGORY end, isSelected=function(v) return state.tpCategory==v end, onToggle=function(v) state.tpCategory=v selTp=nil if tpDestDrop then tpDestDrop.refresh() end end, getDisplayText=function() return state.tpCategory end })
@@ -6525,10 +6774,13 @@ do
 	uiRefs.rebuildMerchantOffersUI()
 	createPrimaryButton(wR, "Buy Selected Offers Now", UDim2.fromOffset(8,200), UDim2.new(1,-16,0,28), THEME.green, function() task.spawn(runAutoBuyMerchants, statusBadge, true) end)
 	uiRefs.merchBalanceLbl = mkLbl(wR, UDim2.fromOffset(10,234), UDim2.new(1,-20,0,130), "Gold: 0 | Medals: 0 | Tower: 0", THEME.muted, 11, true)
-end
+end)()
 
 -- 4. REWARDS PAGE
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local rwL, rwR = createCard(pages.Rewards, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(pages.Rewards, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	createToggleRow(rwL, "Auto Claim Rewards", UDim2.fromOffset(8,10), UDim2.new(1,-16,0,32), state.autoClaimRewards, THEME.green, function(v) state.autoClaimRewards=v end)
 	createDropdown({ parent=rwL, title="Sources", pos=UDim2.fromOffset(8,48), size=UDim2.new(1,-16,0,30), multi=true, setTable=state.rewardSources, getItems=function() return CHOICES.REWARD_SOURCE end, getDisplayText=function() local c=0 for _,v in pairs(state.rewardSources) do if v then c=c+1 end end return c.." enabled" end })
@@ -6547,10 +6799,13 @@ do
 	createPrimaryButton(rwR, "Redeem Code(s)", UDim2.fromOffset(8,168), UDim2.new(0.65,-10,0,30), THEME.green, function() task.spawn(redeemCodesBatch, codeBox.Text, statusBadge, codeResLbl) end)
 	createPrimaryButton(rwR, "Clear", UDim2.new(0.65,2,0,168), UDim2.new(0.35,-10,0,30), THEME.control, function() codeBox.Text="" codeResLbl.Text="Cleared" end)
 	createPrimaryButton(rwR, "Fill Desert Update Codes", UDim2.fromOffset(8,240), UDim2.new(1,-16,0,30), THEME.accent, function() codeBox.Text="desertrace\ndesertshutdown" codeResLbl.Text="Press Redeem to use them" end)
-end
+end)()
 
 -- 5. SUMMON PAGE
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local sL, sR = createCard(pages.Summon, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(pages.Summon, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	uiRefs.summonStartBtn = createStateButton(sL, "Fast Auto Summon", UDim2.fromOffset(8,8), UDim2.new(1,-16,0,32), "autoSummon")
 	uiRefs.bannerDropdown = createDropdown({ parent=sL, title="Banner", pos=UDim2.fromOffset(8,46), size=UDim2.new(1,-16,0,28), multi=false, stateKey="summonBanner", getItems=getBannerChoices, getDisplayText=function() local c=BannerConfig and BannerConfig[state.summonBanner] return (c and c.displayName) or state.summonBanner end })
@@ -6565,10 +6820,13 @@ do
 	createToggleRow(sR, "Auto-Dismantle Rarities", UDim2.fromOffset(8,86), UDim2.new(1,-16,0,32), state.autoDismantle, THEME.amber, function(v) state.autoDismantle=v end)
 	createDropdown({ parent=sR, title="Dismantle", pos=UDim2.fromOffset(8,126), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.dismantleRarities, getItems=getRarityChoices, getDisplayText=function() local t={} for k in pairs(state.dismantleRarities) do table.insert(t,k) end table.sort(t) return #t==0 and "None" or table.concat(t,", ") end })
 	createPrimaryButton(sR, "Pull Once Now", UDim2.fromOffset(8,164), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(runOneSummon, statusBadge) end)
-end
+end)()
 
 -- 6. UNITS & ROLL TRAIT PAGE
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local uL = createCard(pages.Units, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0), true)
 	local uR = createCard(pages.Units, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0), true)
 	local function champLabelByUid(uid)
@@ -6597,10 +6855,13 @@ do
 	uiRefs.traitRollBtn = createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,200), UDim2.new(1,-16,0,32), "autoTraitReroll")
 	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,236), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
 	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,270), UDim2.new(1,-20,0,72), "Tokens: 0 | Holiday: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
-end
+end)()
 
 -- 8. RAIDS, TOWER & STAGES PAGE
-do
+;(function()
+	local pages, mainScale = ui.pages, ui.mainScale
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local raidSubBar = Instance.new("Frame", pages.Raids) raidSubBar.Size, raidSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
 	local raidSubViews, raidSubBtns = {}, {}
 	if state.raidsSubTab ~= "Raid" and state.raidsSubTab ~= "Tower" and state.raidsSubTab ~= "Dungeon" and state.raidsSubTab ~= "Stage" and state.raidsSubTab ~= "Defense" then state.raidsSubTab = "Raid" end
@@ -6664,14 +6925,14 @@ do
 					uiRefs.rebuildRaidMapListUI()
 				end
 				mc = UserInputService.InputChanged:Connect(function(mi)
-					if mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch then
-						local relY = ((mi.Position.Y - raidMapScroll.AbsolutePosition.Y) / math.max(mainScale.Scale, 0.5)) + raidMapScroll.CanvasPosition.Y
+					if mi == inp and (mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch) then
+						local relY = ((mi.Position.Y - raidMapScroll.AbsolutePosition.Y) / math.max(mainScale.Scale, 0.38)) + raidMapScroll.CanvasPosition.Y
 						local ni = math.clamp(math.floor((relY - 4) / (rowH + 3)) + 1, 1, #state.raidPriority)
 						if ni ~= curI then curI = ni row.Position = UDim2.fromOffset(4, (curI - 1) * (rowH + 3) + 4) end
 					end
 				end)
 				ec = UserInputService.InputEnded:Connect(function(ei)
-					if ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch then
+					if ei == inp and (ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch) then
 						finishDrag()
 					end
 				end)
@@ -6746,10 +7007,13 @@ do
 		createToggleRow(defR, "Auto Choose Best Cards", UDim2.fromOffset(8,116), UDim2.new(1,-16,0,30), state.defenseAutoBestCards, THEME.purple, function(v) state.defenseAutoBestCards=v end)
 		mkLbl(defR, UDim2.fromOffset(10,154), UDim2.new(1,-20,0,84), "Defense Automation:\n• Gem chests are opened first before wave mobs.\n• Guards are assigned across Left, Center & Right lanes.\n• Best Cards: +1 Guard (until 3 lanes) -> Might -> Frenzy -> Finisher.", THEME.muted, 11, true)
 	end
-end
+end)()
 
 -- Event
-do
+;(function()
+	local pages = ui.pages
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local settings = createCard(pages.Event, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0))
 	local info = createCard(pages.Event, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 	local function saveEventChoice(key, value)
@@ -6802,10 +7066,13 @@ do
 	mkLbl(info, UDim2.fromOffset(12,110), UDim2.new(1,-24,0,26), "Candy Cane Storm", THEME.text, 13, false, Enum.Font.GothamBold)
 	uiRefs.stormStatus = mkLbl(info, UDim2.fromOffset(12,144), UDim2.new(1,-24,0,66), state.stormOverview(), THEME.accentSoft, 12, true)
 	uiRefs.eventTeleport = mkLbl(info, UDim2.fromOffset(12,216), UDim2.new(1,-24,0,56), "", THEME.amber, 11, true)
-end
+end)()
 
 -- Config
-do
+;(function()
+	local pages, screenGui, mainScale = ui.pages, ui.screenGui, ui.mainScale
+	local createCard, createToggleRow, createPrimaryButton, createStateButton, createDropdown = ui.createCard, ui.createToggleRow, ui.createPrimaryButton, ui.createStateButton, ui.createDropdown
+	local mkLbl, addCorner, addStroke, makeSubTabBtn = ui.mkLbl, ui.addCorner, ui.addStroke, ui.makeSubTabBtn
 	local cfgSubBar = Instance.new("Frame", pages.Config) cfgSubBar.Size, cfgSubBar.BackgroundTransparency = UDim2.new(1,0,0,28), 1
 	local cfgSubViews, cfgSubBtns = {}, {}
 	if state.configSubTab ~= "General" and state.configSubTab ~= "SkillCast" and state.configSubTab ~= "AfkBot" and state.configSubTab ~= "Webhook" and state.configSubTab ~= "Boons" and state.configSubTab ~= "Server" then state.configSubTab = "General" end
@@ -6834,19 +7101,34 @@ do
 					UDim2.new(1,-56,1,0), 1, string.format("  ::  #%d  %s (%s)", idx, (bDef and bDef.name) or bid, bid), THEME.text, Enum.Font.GothamSemibold, 11, Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
 				hnd.InputBegan:Connect(function(inp)
 					if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
-					local stI, curI = idx, idx row.BackgroundColor3 = THEME.accent row.ZIndex = 20
-					local mc, ec
+					local stI, curI, done = idx, idx, false row.BackgroundColor3 = THEME.accent row.ZIndex = 20
+					boonScroll.ScrollingEnabled = false
+					local mc, ec, sc
+					local function finishDrag()
+						if done then return end
+						done = true
+						if mc then mc:Disconnect() end
+						if ec then ec:Disconnect() end
+						if sc then sc:Disconnect() end
+						boonScroll.ScrollingEnabled = true
+						if curI ~= stI then local mv = table.remove(list, stI) table.insert(list, curI, mv) if state.autoExecuteOnTeleport then saveConfig() end end
+						uiRefs.rebuildBoonListUI()
+					end
 					mc = UserInputService.InputChanged:Connect(function(mi)
-						if mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch then
-							local ni = math.clamp(math.floor(((mi.Position.Y - boonScroll.AbsolutePosition.Y) + boonScroll.CanvasPosition.Y) / (boonRowH + 3)) + 1, 1, #list)
+						if mi == inp and (mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch) then
+							local relY = ((mi.Position.Y - boonScroll.AbsolutePosition.Y) / math.max(mainScale.Scale, 0.38)) + boonScroll.CanvasPosition.Y
+							local ni = math.clamp(math.floor(relY / (boonRowH + 3)) + 1, 1, #list)
 							if ni ~= curI then curI = ni row.Position = UDim2.fromOffset(4, (curI - 1) * (boonRowH + 3) + 4) end
 						end
 					end)
 					ec = UserInputService.InputEnded:Connect(function(ei)
-						if ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch then
-							mc:Disconnect() ec:Disconnect()
-							if curI ~= stI then local mv = table.remove(list, stI) table.insert(list, curI, mv) if state.autoExecuteOnTeleport then saveConfig() end end
-							uiRefs.rebuildBoonListUI()
+						if ei == inp and (ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch) then
+							finishDrag()
+						end
+					end)
+					sc = inp:GetPropertyChangedSignal("UserInputState"):Connect(function()
+						if inp.UserInputState == Enum.UserInputState.End or inp.UserInputState == Enum.UserInputState.Cancel then
+							finishDrag()
 						end
 					end)
 				end)
@@ -6862,7 +7144,7 @@ do
 		local svL, svR = createCard(svV, UDim2.fromOffset(0,0), UDim2.new(0.5,-4,1,0)), createCard(svV, UDim2.new(0.5,4,0,0), UDim2.new(0.5,-4,1,0))
 		createDropdown({ parent=svL, title="Return To", pos=UDim2.fromOffset(8,10), size=UDim2.new(1,-16,0,30), multi=false, stateKey="returnServerMode", getItems=function() return CHOICES.RETURN_SERVER_MODE end, getDisplayText=function() for _,c in ipairs(CHOICES.RETURN_SERVER_MODE) do if c.value==state.returnServerMode then return c.label end end return "Lobby (Normal)" end })
 		createToggleRow(svL, "Join On Raid Cooldown", UDim2.fromOffset(8,46), UDim2.new(1,-16,0,30), state.autoReturnPostRun, THEME.green, function(v) state.autoReturnPostRun=v end)
-		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() local isX = (type(identifyexecutor) == "function" and tostring(identifyexecutor()):lower():find("xeno") ~= nil) state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId state.savedServerIsPrivate=(not isX) and (game.PrivateServerId~="" or game.PrivateServerOwnerId~=0) or false state.customReturnFailed=false state.customReturnPending=false saveConfig() statusBadge.Text="  Saved current server!" end)
+		createPrimaryButton(svL, "Save Current Server as Private", UDim2.fromOffset(8,84), UDim2.new(1,-16,0,30), THEME.accent, function() local okEx, exName = pcall(function() return type(identifyexecutor) == "function" and identifyexecutor() or "" end) local isX = (okEx and tostring(exName):lower():find("xeno") ~= nil) state.savedServerPlaceId=game.PlaceId state.savedServerJobId=game.JobId state.savedServerIsPrivate=(not isX) and (game.PrivateServerId~="" or game.PrivateServerOwnerId~=0) or false state.customReturnFailed=false state.customReturnPending=false saveConfig() statusBadge.Text="  Saved current server!" end)
 		createPrimaryButton(svL, "Return to Picked Server Now", UDim2.fromOffset(8,120), UDim2.new(1,-16,0,30), THEME.green, function() state.customReturnFailed=false state.customReturnPending=false state.lastReturnAttempt=0 if not returnToCustomServer(statusBadge) then statusBadge.Text="  No custom server saved" end end)
 		createPrimaryButton(svL, "Join Emptiest Server Now", UDim2.fromOffset(8,156), UDim2.new(1,-16,0,30), THEME.purple, function() task.spawn(function() local gmNow=workspace:GetAttribute("GamemodeId") or "overworld" local pid=(gmNow=="overworld") and game.PlaceId or (state.preRunPlaceId>0 and state.preRunPlaceId or state.savedServerPlaceId) if not teleportToEmptiestServer(pid, statusBadge, false) then statusBadge.Text="  No emptier public server found" end end) end)
 		uiRefs.serverInfoLbl = mkLbl(svR, UDim2.fromOffset(10,10), UDim2.new(1,-20,1,-20), "Current Job: -\nPre-Run Job: -\nSaved Private: -", Color3.fromRGB(147,197,253), 11, true, Enum.Font.Code)
@@ -6966,19 +7248,34 @@ do
 			uiRefs.taskRowWidgets[tid] = { hnd = hnd, stLbl = stLbl }
 			hnd.InputBegan:Connect(function(inp)
 				if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
-				local stI, curI = idx, idx row.BackgroundColor3 = THEME.accent row.ZIndex = 20
-				local mc, ec
+				local stI, curI, done = idx, idx, false row.BackgroundColor3 = THEME.accent row.ZIndex = 20
+				sc.ScrollingEnabled = false
+				local mc, ec, stc
+				local function finishDrag()
+					if done then return end
+					done = true
+					if mc then mc:Disconnect() end
+					if ec then ec:Disconnect() end
+					if stc then stc:Disconnect() end
+					sc.ScrollingEnabled = true
+					if curI ~= stI then local mv = table.remove(list, stI) table.insert(list, curI, mv) saveConfig() end
+					uiRefs.rebuildTaskPriorityUI()
+				end
 				mc = UserInputService.InputChanged:Connect(function(mi)
-					if mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch then
-						local ni = math.clamp(math.floor(((mi.Position.Y - sc.AbsolutePosition.Y) + sc.CanvasPosition.Y) / (rowH + 4)) + 1, 1, #list)
+					if mi == inp and (mi.UserInputType == Enum.UserInputType.MouseMovement or mi.UserInputType == Enum.UserInputType.Touch) then
+						local relY = ((mi.Position.Y - sc.AbsolutePosition.Y) / math.max(mainScale.Scale, 0.38)) + sc.CanvasPosition.Y
+						local ni = math.clamp(math.floor(relY / (rowH + 4)) + 1, 1, #list)
 						if ni ~= curI then curI = ni row.Position = UDim2.fromOffset(4, (curI - 1) * (rowH + 4) + 4) end
 					end
 				end)
 				ec = UserInputService.InputEnded:Connect(function(ei)
-					if ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch then
-						mc:Disconnect() ec:Disconnect()
-						if curI ~= stI then local mv = table.remove(list, stI) table.insert(list, curI, mv) saveConfig() end
-						uiRefs.rebuildTaskPriorityUI()
+					if ei == inp and (ei.UserInputType == Enum.UserInputType.MouseButton1 or ei.UserInputType == Enum.UserInputType.Touch) then
+						finishDrag()
+					end
+				end)
+				stc = inp:GetPropertyChangedSignal("UserInputState"):Connect(function()
+					if inp.UserInputState == Enum.UserInputState.End or inp.UserInputState == Enum.UserInputState.Cancel then
+						finishDrag()
 					end
 				end)
 			end)
@@ -7257,9 +7554,13 @@ do
 			true
 		)
 	end
-end
+end)()
 
 -- Live Refresh & Controls
+;(function()
+local mainFrame, contentRoot, sidebar, header, screenGui, mainScale = ui.mainFrame, ui.contentRoot, ui.sidebar, ui.header, ui.screenGui, ui.mainScale
+local closeBtn, minBtn, glassBtn, mobileToggleBtn = ui.closeBtn, ui.minBtn, ui.glassBtn, ui.mobileToggleBtn
+local closeActiveDropdown, uiTween, WINDOW_W, WINDOW_H = ui.closeActiveDropdown, ui.uiTween, ui.WINDOW_W, ui.WINDOW_H
 updateLiveLabels = function()
 	if state.updateAfkStats then state.updateAfkStats() end
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
@@ -7347,6 +7648,10 @@ local function shutdownHub(shouldRetreat)
 	closeActiveDropdown() state.running=false state.autoFarm=false state.fullAutoQuest=false state.autoGetQuests=false
 	state.autoBoss=false state.autoSummon=false state.autoTraitReroll=false state.autoStatReroll=false state.autoEquipBestBase=false state.autoRaid=false state.autoStage=false state.autoTower=false state.autoDungeon=false state.autoDefense=false
 	if state.stopDungeonMove then state.stopDungeonMove() end
+	if state._dungeonPrevTeamSlot then
+		pcall(state.switchToTeamSlot, state._dungeonPrevTeamSlot)
+		state._dungeonPrevTeamSlot = nil
+	end
 	if state.applyAfkBlackScreen then state.applyAfkBlackScreen(false) end
 	cancelActiveTween() if shouldRetreat then retreatUnits() end for _, c in ipairs(state.connections) do pcall(function() c:Disconnect() end) end pcall(function() screenGui:Destroy() end)
 end
@@ -7362,38 +7667,69 @@ table.insert(state.connections, UserInputService.InputBegan:Connect(function(inp
 	end
 end))
 do
-	local pDrag, pMoved, pStart, pPos = false, false, nil, nil
+	local pDrag, pMoved, pStart, pPos, dragInput = false, false, nil, nil, nil
 	table.insert(state.connections, mobileToggleBtn.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			pDrag = true pMoved = false pStart = i.Position pPos = mobileToggleBtn.Position
+			pDrag = true pMoved = false pStart = i.Position pPos = mobileToggleBtn.Position dragInput = i
 		end
 	end))
 	table.insert(state.connections, UserInputService.InputChanged:Connect(function(i)
-		if pDrag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		if pDrag and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
 			local d = i.Position - pStart
-			if d.Magnitude > 6 then pMoved = true end
-			mobileToggleBtn.Position = UDim2.new(pPos.X.Scale, pPos.X.Offset + d.X, pPos.Y.Scale, pPos.Y.Offset + d.Y)
+			if d.Magnitude > 12 then pMoved = true end
+			local vp = screenGui.AbsoluteSize
+			if vp and vp.X > 0 and vp.Y > 0 then
+				local px = math.clamp(pPos.X.Scale * vp.X + pPos.X.Offset + d.X, 4, math.max(4, vp.X - 46))
+				local py = math.clamp(pPos.Y.Scale * vp.Y + pPos.Y.Offset + d.Y, 4, math.max(4, vp.Y - 46))
+				mobileToggleBtn.Position = UDim2.fromOffset(px, py)
+			else
+				mobileToggleBtn.Position = UDim2.new(pPos.X.Scale, pPos.X.Offset + d.X, pPos.Y.Scale, pPos.Y.Offset + d.Y)
+			end
 		end
 	end))
 	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i)
-		if pDrag and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
-			pDrag = false
+		if pDrag and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+			pDrag = false dragInput = nil
 			if not pMoved then closeActiveDropdown() mainFrame.Visible = not mainFrame.Visible end
 		end
 	end))
 end
 do
-	local dragging, dStart, sPos
-	table.insert(state.connections, header.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then closeActiveDropdown() dragging=true dStart=i.Position sPos=mainFrame.Position end end))
-	table.insert(state.connections, UserInputService.InputChanged:Connect(function(i) if dragging and (i.UserInputType==Enum.UserInputType.MouseMovement or i.UserInputType==Enum.UserInputType.Touch) then local d=(i.Position-dStart)/math.max(mainScale.Scale,0.5) mainFrame.Position=UDim2.new(sPos.X.Scale,sPos.X.Offset+d.X,sPos.Y.Scale,sPos.Y.Offset+d.Y) end end))
-	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then dragging=false end end))
+	local dragging, dStart, sPos, dragInput = false, nil, nil, nil
+	table.insert(state.connections, header.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			closeActiveDropdown() dragging = true dStart = i.Position sPos = mainFrame.Position dragInput = i
+		end
+	end))
+	table.insert(state.connections, UserInputService.InputChanged:Connect(function(i)
+		if dragging and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - dStart
+			local vp = screenGui.AbsoluteSize
+			if vp and vp.X > 0 and vp.Y > 0 then
+				local sc = math.max(mainScale.Scale, 0.38)
+				local hw = math.min((WINDOW_W * sc) * 0.5, vp.X * 0.5 - 8)
+				local hh = math.min(((minimized and 40 or WINDOW_H) * sc) * 0.5, vp.Y * 0.5 - 8)
+				local cx = math.clamp(sPos.X.Scale * vp.X + sPos.X.Offset + d.X, hw, math.max(hw, vp.X - hw))
+				local cy = math.clamp(sPos.Y.Scale * vp.Y + sPos.Y.Offset + d.Y, hh, math.max(hh, vp.Y - hh))
+				mainFrame.Position = UDim2.fromOffset(cx, cy)
+			else
+				mainFrame.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y)
+			end
+		end
+	end))
+	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i)
+		if dragging and i == dragInput and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false dragInput = nil
+		end
+	end))
 end
+end)()
 end
 
 uiRefs.rebuildBoonListUI()
 updateLiveLabels()
 do
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	local cgEv = net and net:FindFirstChild("ChristmasGifts_Appeared")
 	if cgEv and cgEv:IsA("RemoteEvent") then
 		table.insert(state.connections, cgEv.OnClientEvent:Connect(function(areaId)
@@ -7435,7 +7771,7 @@ end)
 
 -- Auto Defense (solo): queues a run, picks cards/boons, posts guards on every lane, prioritizes gem chests, calls waves, fights, votes retry.
 do
-	local net = ReplicatedStorage:FindFirstChild("Network")
+	local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 	if net then
 		local dr = net:FindFirstChild("Defense_Reserves")
 		if dr and dr:IsA("RemoteEvent") then
@@ -7468,7 +7804,7 @@ do
 	local function fire(name, ...)
 		local n = ReplicatedStorage:FindFirstChild("Network")
 		local r = n and n:FindFirstChild(name)
-		if r then r:FireServer(...) end
+		if r then pcall(function(...) r:FireServer(...) end, ...) end
 	end
 
 	local function pickDefenseCardStep()
@@ -7644,7 +7980,7 @@ function state.mainStep()
 				local topTask = state.getActivePriorityTask and state.getActivePriorityTask(true) or nil
 				local raidOnWait = state.autoRaid and (state.raidCooldownEnd or 0) > os.clock()
 				if raidOnWait and state.raidWaitFallbackFarm and not state.raidWaitWarped then state.warpToChampionCity(statusBadge) end
-				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower" and topTask ~= "autoDungeon") or (topTask == "autoRaid" and state.raidNoOfferedMatch and state.raidWaitFallbackFarm ~= false)
+				local allowOther = (topTask ~= "autoRaid" and topTask ~= "autoStage" and topTask ~= "autoTower" and topTask ~= "autoDungeon") or (topTask == "autoRaid" and state.raidNoOfferedMatch and state.raidWaitFallbackFarm ~= false) or (topTask == "autoDungeon" and not state.dungeonAutoStart)
 				if raidOnWait and state.raidWaitFallbackFarm == false then allowOther = false topTask = nil end
 				if state.restoreIdentity then state.restoreIdentity() end
 				if uiRefs.raidCooldownLbl then
