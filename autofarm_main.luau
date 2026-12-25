@@ -4239,7 +4239,7 @@ end
 	-- Roblox event 4208903805609312906 advertises hourly attacks within this
 	-- UTC window. The exact minute is an estimate until a live marker appears.
 	local startUtc, endUtc = 1798177800, 1798264200
-	local lead, grace = 75, 90
+	local lead, grace = 60, 90
 	local run, spotted, nextScan, markerUntil, retryAt
 	local entrance, lastEntrance, nextEntranceScan, stalledBoss
 	local lastLeaveAttempt, lastPortalEnterAttempt = 0, 0
@@ -4263,7 +4263,14 @@ end
 		local Fu = safeRequire(ReplicatedStorage:FindFirstChild("Packages") and ReplicatedStorage.Packages:FindFirstChild("Fusion"))
 		if ClientHubBossState and ClientHubBossState.Window and Fu and Fu.peek then
 			local ok, w = pcall(Fu.peek, ClientHubBossState.Window)
-			if ok and w ~= nil then return true end
+			if ok and w then
+				if type(w) == "table" then
+					local t = w.opensAt or w.startAt or w.startsAt or w.spawnAt
+					if type(t) == "number" and t > os.time() then return false end
+					if w.open == false or w.isOpen == false or w.active == false then return false end
+				end
+				return true
+			end
 		end
 		return false
 	end
@@ -4434,7 +4441,7 @@ end
 			return
 		end
 		if LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" then
-			if not run.travelAt or (now - run.travelAt) >= 6 then
+			if not run.travelAt or (now - run.travelAt) >= 12 then
 				run.travelAt = now
 				state.eventStatus = "Traveling to Champion City for King Yeti"
 				if label then pcall(function() label.Text = "  [Event] Traveling to Champion City..." end) end
@@ -4535,7 +4542,9 @@ end
 		if retryAt and os.clock() < retryAt then
 			if spotted == stalledBoss and entrance == lastEntrance then return false end
 		end
-		return isEnemyAlive(spotted) or (entrance ~= nil and entrance ~= lastEntrance)
+		local check = nextCheck()
+		local withinLead = isYetiWindowOpen() or (check ~= nil and check <= os.time() + lead)
+		return isEnemyAlive(spotted) or (withinLead and entrance ~= nil and entrance ~= lastEntrance)
 			or bossDue() or (markerUntil ~= nil and markerUntil > os.clock())
 	end
 
