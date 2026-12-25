@@ -260,7 +260,7 @@ local CHOICES = {
 	TOWER_TYPE = { {label="Infinite Tower",value="infinite"}, {label="Elemental Tower",value="elemental"} },
 	STAT_GRADE = { {label="A or Better",value="A"}, {label="S or Better",value="S"}, {label="SS or Better (3*+)",value="SS"}, {label="SSS Only (3*+)",value="SSS"} },
 	STAT_NAMES = { {label="Strength",value="strength"}, {label="Spirit",value="spirit"}, {label="Vitality",value="vitality"} },
-	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Holiday Calendar",value="holiday_calendar"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
+	REWARD_SOURCE = { {label="Daily Bonus",value="daily_bonus"}, {label="Holiday Calendar",value="holiday_calendar"}, {label="Milestones",value="milestones"}, {label="Season Pass",value="season_pass"}, {label="Countdown Pack",value="countdown_pack"}, {label="Free Store Claims",value="free_store"}, {label="Discoveries",value="discoveries"}, {label="Essence Extractor",value="extractor"}, {label="Optional Gifts (Removes F2P)",value="gifts"} },
 	AFTER_MATCH_VOTE = { {label="Retry",value="retry"}, {label="Next",value="next"}, {label="Return to Lobby",value="lobby"} },
 	DEFENSE_BOSS_STOP_WAVE = { {label="Disabled",value=0}, {label="Wave 25",value=25}, {label="Wave 30",value=30} },
 	RETURN_SERVER_MODE = { {label="Lobby (Normal)",value="lobby"}, {label="Emptiest Public Server",value="emptiest"}, {label="Previous Server Before Run",value="previous"}, {label="Saved Private Server",value="saved"} },
@@ -371,9 +371,9 @@ local state = {
 	tpCategory = "Worlds", autoBuyMerchants = false,
 	selectedMerchants = { GoldMerchant=false, RaidMerchant=false, TowerMerchant=false },
 	selectedMerchantItems = {}, merchantItemQtys = {}, lastMerchantCheck = 0,
-	autoClaimRewards = false,
+	autoClaimRewards = false, autoFrozenHearts = false, lastFrozenHeartCheck = 0,
 	autoChristmasGifts = false, lastChristmasGiftCheck = 0, christmasGiftArea = nil,
-	rewardSources = { daily_bonus=true, holiday_calendar=true, milestones=true, season_pass=true, countdown_pack=true, free_store=true, discoveries=true, gifts=false },
+	rewardSources = { daily_bonus=true, holiday_calendar=true, milestones=true, season_pass=true, countdown_pack=true, free_store=true, discoveries=true, extractor=true, gifts=false },
 	lastRewardCheck = 0,
 	autoSummon = false, summonBanner = "alien", summonCount = 10, summonBooster = "none", summonDelay = 0.1,
 	skipAnimation = true, stopSummonTargets = {}, autoLockHigh = true, autoDismantle = false,
@@ -418,6 +418,11 @@ local state = {
 	afkLastTickAt = 0, afkLastSaveAt = 0, afkHiddenGuis = {},
 	webhookEnabled = false, webhookRaidDrops = true, webhookUrl = "", webhookInterval = 300, lastWebhookUnix = 0, webhookSending = false, webhookLastStatus = "Ready",
 	raidRunDrops = {}, raidSessionDrops = {},
+	_updateConfigs = {
+		CandyStorm = safeRequire(Config and Config:FindFirstChild("CandyStorm")),
+		CanyonRace = safeRequire(Config and Config:FindFirstChild("CanyonRace")),
+		FrozenHearts = safeRequire(Config and Config:FindFirstChild("FrozenHearts")),
+	},
 }
 
 -- Persistence & Auto-Execute on Teleport
@@ -429,7 +434,7 @@ local PERSIST_KEYS = {
 	"autoEvent","eventLootTeamSlot","eventInterval","eventRespawnAt","eventHandledAt","autoCandyCaneStorm",
 	"autoClaimFinishedQuests","autoNpcTravel","questMap","selectedQuestlines","autoBoss","bossWorld","autoRepairGate",
 	"autoChallengeBoss","autoOpenChest","selectedMerchants","selectedMerchantItems","merchantItemQtys","autoBuyMerchants",
-	"autoClaimRewards","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defenseStopBossWave","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
+	"autoClaimRewards","autoFrozenHearts","autoChristmasGifts","autoDefense","defenseAutoStart","defenseAutoWave","defenseAutoRetry","defenseStopBossWave","defensePrioritizeGemChest","defenseAutoPostGuards","defenseAutoPickCards","defenseAutoBestCards","rewardSources","autoSummon","summonBanner","summonCount","summonBooster","summonDelay","skipAnimation",
 	"stopSummonTargets","autoLockHigh","autoDismantle","dismantleRarities","traitUnitUid","traitSlot","targetTraits",
 	"traitSafetyGuard","traitPool","traitMinTokens","unitSelectedUid","unitFeedFruit","unitBulkRarities","unitShinyGuard","statLocks","statTargetGrade","autoEquipBestBase",
 	"autoRaid","raidBaseId","raidTier","raidAutoStart","raidAutoEngage","raidSafeWeepingBud","raidPrioritizeGemChest","raidAutoNextTier","raidChestSwapTeam","raidLootTeamSlot","raidPriority","raidSelectedMaps","raidWaitFallbackFarm","raidCooldownUnixEnd","taskPriority","autoVoteBoons","raidAutoBestBoons","autoReadyNextStage","boonPriority","antiAfk",
@@ -729,6 +734,7 @@ end
 do
 	local function desertName(name)
 		if type(name) ~= "string" then return false end
+		if state._updateConfigs.CanyonRace and state._updateConfigs.CanyonRace.AREA and name:lower() == tostring(state._updateConfigs.CanyonRace.AREA):lower() then return true end
 		local id = name:lower():gsub("[^%w]", "")
 		return id == "desertrace" or id == "desert" or id == "dessert" or id == "dessertrace"
 	end
@@ -842,9 +848,10 @@ local function clickGuiButton(btn)
 end
 
 local function getPromptPosition(prompt)
+	if not prompt or not prompt.Parent then return nil end
 	local p = prompt.Parent
 	if p:IsA("BasePart") then return p.Position end
-	if p:IsA("Attachment") and p.Parent:IsA("BasePart") then return p.Parent.Position end
+	if p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then return p.Parent.Position end
 	if p:IsA("Model") then return p:GetPivot().Position end
 	return nil
 end
@@ -1491,8 +1498,17 @@ local function runTraitRerollStep(statusLabel)
 	local pool = (state.traitPool == "holiday") and "holiday" or "normal"
 	local tokenKey = (pool == "holiday") and "holiday_trait_tokens" or "trait_tokens"
 	local tokens = (snap.Items and snap.Items[tokenKey]) or 0
-	if tokens < 1 then
-		if statusLabel then statusLabel.Text = (pool == "holiday") and "  Traits: Out of Holiday Tokens" or "  Traits: Out of Trait Tokens" end state.autoTraitReroll = false return
+	local minReserve = tonumber(state.traitMinTokens) or 0
+	if tokens < 1 or tokens <= minReserve then
+		if statusLabel then
+			if tokens >= 1 and minReserve > 0 then
+				statusLabel.Text = string.format("  Traits: Reached reserve (%d/%d)", tokens, minReserve)
+			else
+				statusLabel.Text = (pool == "holiday") and "  Traits: Out of Holiday Tokens" or "  Traits: Out of Trait Tokens"
+			end
+		end
+		state.autoTraitReroll = false
+		return
 	end
 	local traits = ch.traits or {}
 	local function kept(s)
@@ -1572,7 +1588,8 @@ local function runStatRerollStep(statusLabel)
 	if not rem then return end
 	local ok, res = pcall(function() return rem:InvokeServer(uid, locksArr) end)
 	if ok and type(res) == "table" and res.success ~= false then
-		local g1, g2, g3 = getChampStatGrades(getDataSnapshot() and getDataSnapshot().Champions[uid] or ch)
+		local afterSnap = getDataSnapshot()
+		local g1, g2, g3 = getChampStatGrades((afterSnap and afterSnap.Champions and afterSnap.Champions[uid]) or ch)
 		if statusLabel then statusLabel.Text = string.format("  Stats -> STR:%s SPI:%s VIT:%s (%d left)", g1, g2, g3, rerolls - 1) end
 	else
 		state.autoStatReroll = false
@@ -1849,7 +1866,7 @@ local function getOfferPurchaseCap(mId, off, snap, weekNum)
 		local okM, mQty = pcall(MerchantCatalog.getMaxPurchaseQuantity, off)
 		if okM and type(mQty) == "number" and mQty > 0 then cap = math.min(cap, mQty) end
 	end
-	if snap and MerchantCatalog and MerchantCatalog.weeklyLeft and MerchantCatalog.weeklyKey then
+	if off.itemId and snap and MerchantCatalog and MerchantCatalog.weeklyLeft and MerchantCatalog.weeklyKey then
 		local wRec = snap.MerchantWeeklyBuys and snap.MerchantWeeklyBuys[MerchantCatalog.weeklyKey(mId, off.itemId)]
 		local okW, wLeft = pcall(MerchantCatalog.weeklyLeft, off, wRec, weekNum or 0)
 		if okW and type(wLeft) == "number" and wLeft >= 0 then cap = math.min(cap, wLeft) end
@@ -1878,7 +1895,8 @@ local function getMerchantItemChoices()
 			for _, off in ipairs(m.offers or {}) do
 				if off.itemId and not seen[off.itemId] then
 					seen[off.itemId] = true
-					local d = ItemDefs and ItemDefs.get and ItemDefs.get(off.itemId)
+					local okD, d = pcall(ItemDefs and ItemDefs.get or function() return nil end, off.itemId)
+					d = okD and d or nil
 					local cap, pack = getOfferPurchaseCap(mId, off, snap, weekNum)
 					local price = (MerchantCatalog.getTotalPrice and MerchantCatalog.getTotalPrice(off, pack)) or (off.price or 0)
 					local maxPerBuy = (cap > 0) and cap or ((MerchantCatalog.maxQuantity) or 99)
@@ -1925,19 +1943,23 @@ function state.getMerchantCostSummary()
 			local bal = it[m.currencyId] or 0
 			local cName = curNames[m.currencyId] or tostring(m.currencyId or "")
 			for _, off in ipairs(m.offers or {}) do
-				if not hasI or state.selectedMerchantItems[off.itemId] then
+				local offerKey = off.itemId or off.championId or off.id
+				if not hasI or (offerKey and state.selectedMerchantItems[offerKey]) then
 					local cap, pack = getOfferPurchaseCap(mId, off, snap, weekNum)
-					local reqQty = math.clamp(math.floor(tonumber(state.merchantItemQtys and state.merchantItemQtys[off.itemId]) or 0), 0, math.max(cap, 1))
+					local reqQty = math.clamp(math.floor(tonumber(state.merchantItemQtys and offerKey and state.merchantItemQtys[offerKey]) or 0), 0, math.max(cap, 1))
 					local price = (MerchantCatalog.getTotalPrice and MerchantCatalog.getTotalPrice(off, pack)) or (off.price or 0)
 					if price > 0 and cap >= pack then
 						local maxAffordPacks = math.floor(bal / price)
 						local maxCapPacks = math.floor(cap / pack)
 						local packs = (reqQty > 0) and math.min(math.floor(reqQty / pack), maxCapPacks) or math.min(maxAffordPacks, maxCapPacks)
-						if reqQty > 0 and packs == 0 and reqQty < pack then packs = 1 end
 						local totalCost = packs * price
 						costByCur[cName] = (costByCur[cName] or 0) + totalCost
-						local d = ItemDefs and ItemDefs.get and ItemDefs.get(off.itemId)
-						local iName = (d and d.displayName) or off.itemId
+						local d = nil
+						if off.itemId and ItemDefs and ItemDefs.get then
+							local okD, resD = pcall(ItemDefs.get, off.itemId)
+							if okD then d = resD end
+						end
+						local iName = tostring((d and d.displayName) or offerKey or "Offer")
 						table.insert(lines, string.format("• %s x%d = %d %s%s", iName, packs * pack, totalCost, cName, bal < totalCost and " (Short!)" or ""))
 					end
 				end
@@ -2028,6 +2050,22 @@ local function runAutoClaimRewards(statusLabel, manual)
 		end
 	end
 	if src.discoveries then inv("ClaimAllDiscoveries") end
+	if src.extractor then
+		local ext = snap.Extractor or snap.Extraction or snap.EssenceExtractor
+		if type(ext) == "table" then
+			local now = os.time()
+			local hasReady = false
+			for k, slot in pairs(ext) do
+				if type(slot) == "table" and ((slot.readyAt and now >= slot.readyAt) or (slot.endTime and now >= slot.endTime) or slot.completed == true or slot.ready == true) then
+					hasReady = true
+					if inv("CollectExtraction", k) then break end
+				end
+			end
+			if not hasReady and next(ext) ~= nil then inv("CollectExtraction") end
+		else
+			inv("CollectExtraction")
+		end
+	end
 	if src.gifts and snap.Gifts then
 		for gUid in pairs(snap.Gifts) do inv("ClaimGift", gUid) end
 	end
@@ -2035,6 +2073,29 @@ local function runAutoClaimRewards(statusLabel, manual)
 		statusLabel.Text = claimed > 0 and ("  Rewards: Claimed " .. claimed .. "!") or "  Rewards: None ready"
 	end
 	return claimed
+end
+
+function state.runUseFrozenHearts(statusLabel, manual)
+	local net, snap = ReplicatedStorage:FindFirstChild("Network"), getDataSnapshot()
+	if not net or not snap then return 0 end
+	local rem = net:FindFirstChild("UseFrozenHearts")
+	if not rem or not rem:IsA("RemoteFunction") then
+		if manual and statusLabel then statusLabel.Text = "  Frozen Hearts: Remote missing" end
+		return 0
+	end
+	local itemKey = (state._updateConfigs.FrozenHearts and state._updateConfigs.FrozenHearts.ITEM) or "frozen_heart"
+	local count = (snap.Items and snap.Items[itemKey]) or 0
+	if count < 1 then
+		if manual and statusLabel then statusLabel.Text = "  Frozen Hearts: None in inventory" end
+		return 0
+	end
+	local ok, res = pcall(function() return rem:InvokeServer() end)
+	if ok and res ~= false then
+		if statusLabel then statusLabel.Text = "  Frozen Hearts: Used!" end
+		return 1
+	end
+	if manual and statusLabel then statusLabel.Text = "  Frozen Hearts: " .. tostring(ok and (type(res) == "table" and res.reason or res) or "Failed") end
+	return 0
 end
 
 local function redeemCodesBatch(rawText, statusLabel, resultLbl)
@@ -2538,13 +2599,15 @@ local function getBestTarget(originPos, overrideKeywords, allowFallback)
 	for _, child in ipairs(candidates) do
 		if isModelInWorld(child, wn) then
 			local tH = child:FindFirstChild("HumanoidRootPart") or child.PrimaryPart
-			local dist = (tH.Position - originPos).Magnitude
-			if maxR == 0 or dist <= maxR then
-				if hasQ then
-					local qs = getMatchScore(child.Name, qKws)
-					if qs > 0 and (qs > bQS or (qs == bQS and dist < bQD)) then bQS = qs bQD = dist bQM = child end
+			if tH then
+				local dist = (tH.Position - originPos).Magnitude
+				if maxR == 0 or dist <= maxR then
+					if hasQ then
+						local qs = getMatchScore(child.Name, qKws)
+						if qs > 0 and (qs > bQS or (qs == bQS and dist < bQD)) then bQS = qs bQD = dist bQM = child end
+					end
+					if (not hasEnemyFilter or selected[child.Name]) and dist < bSD then bSD = dist bSM = child end
 				end
-				if (not hasEnemyFilter or selected[child.Name]) and dist < bSD then bSD = dist bSM = child end
 			end
 		end
 	end
@@ -3561,6 +3624,31 @@ local function findDungeonGatePrompt()
 	return bestPrompt, bestPos
 end
 
+local function getDungeonAreaCenter(area, fallbackY)
+	state._dungeonAreaCenters = state._dungeonAreaCenters or {}
+	local cached = state._dungeonAreaCenters[area]
+	if cached then return Vector3.new(cached.X, fallbackY, cached.Z) end
+	local sumX, sumZ, cnt = 0, 0, 0
+	for _, d in ipairs(area:GetDescendants()) do
+		if d:IsA("BasePart") then
+			sumX += d.Position.X
+			sumZ += d.Position.Z
+			cnt += 1
+		end
+	end
+	if cnt > 0 then
+		local c = Vector3.new(sumX / cnt, fallbackY, sumZ / cnt)
+		state._dungeonAreaCenters[area] = c
+		return c
+	end
+	local p = findInstancePosition(area)
+	if p then
+		state._dungeonAreaCenters[area] = p
+		return Vector3.new(p.X, fallbackY, p.Z)
+	end
+	return nil
+end
+
 local function findDungeonBossArena(originY)
 	local maps = workspace:FindFirstChild("Maps")
 	local primary = maps and maps:FindFirstChild("primary")
@@ -3586,31 +3674,6 @@ local function findDungeonBossArena(originY)
 		end
 	end
 	return bestPos
-end
-
-local function getDungeonAreaCenter(area, fallbackY)
-	state._dungeonAreaCenters = state._dungeonAreaCenters or {}
-	local cached = state._dungeonAreaCenters[area]
-	if cached then return Vector3.new(cached.X, fallbackY, cached.Z) end
-	local sumX, sumZ, cnt = 0, 0, 0
-	for _, d in ipairs(area:GetDescendants()) do
-		if d:IsA("BasePart") then
-			sumX += d.Position.X
-			sumZ += d.Position.Z
-			cnt += 1
-		end
-	end
-	if cnt > 0 then
-		local c = Vector3.new(sumX / cnt, fallbackY, sumZ / cnt)
-		state._dungeonAreaCenters[area] = c
-		return c
-	end
-	local p = findInstancePosition(area)
-	if p then
-		state._dungeonAreaCenters[area] = p
-		return Vector3.new(p.X, fallbackY, p.Z)
-	end
-	return nil
 end
 
 local function nextDungeonArea(originPos)
@@ -4133,7 +4196,6 @@ do
 
 	function state.eventOverview()
 		if not state.autoEvent then return "Auto Event is off" end
-		if not configured() then return "Choose your saved 2x loot team to start." end
 		local check, source = nextCheck()
 		local timing = "Watching for a live boss"
 		if check then
@@ -4344,6 +4406,12 @@ do
 
 	-- Candy Cane Storm moves between worlds. Only a storm announcement, its
 	-- HUD, a standing storm camp or a live storm gift can start a visit.
+	local stormCfg = {
+		maxGifts = (state._updateConfigs.CandyStorm and tonumber(state._updateConfigs.CandyStorm.GIFTS_PER_PLAYER)) or 15,
+		caneTag = (state._updateConfigs.CandyStorm and type(state._updateConfigs.CandyStorm.CANE_TAG) == "string" and state._updateConfigs.CandyStorm.CANE_TAG ~= "") and state._updateConfigs.CandyStorm.CANE_TAG or "CandyStormCane",
+		interval = (state._updateConfigs.CandyStorm and tonumber(state._updateConfigs.CandyStorm.INTERVAL_SECONDS)) or 3600,
+		offset = (state._updateConfigs.CandyStorm and tonumber(state._updateConfigs.CandyStorm.OFFSET_SECONDS)) or 1800,
+	}
 	local storm, nextStormScan, completedWorld
 	local announcedWorld, announcementUntil, nextAnnouncementScan
 
@@ -4378,15 +4446,15 @@ do
 			for _, obj in ipairs(gui:GetDescendants()) do
 				if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then continue end
 				local msg = obj.Text:lower()
-				if not (msg:find("storm") or msg:find("gifts") or msg:find("/%s*15")) then continue end
+				if not (msg:find("storm") or msg:find("gifts") or msg:find("/%s*" .. stormCfg.maxGifts)) then continue end
 				if not visibleText(obj, gui) then continue end
 				msg = msg:gsub("<[^>]+>", "")
-				local n = msg:match("gifts%s*:?%s*(%d+)%s*/%s*15%f[%D]")
+				local n = msg:match("gifts%s*:?%s*(%d+)%s*/%s*" .. stormCfg.maxGifts .. "%f[%D]")
 				if not n and (obj.Name .. obj.Parent.Name):lower():find("gift") then
-					n = msg:match("^(%d+)%s*/%s*15%s*$")
+					n = msg:match("^(%d+)%s*/%s*" .. stormCfg.maxGifts .. "%s*$")
 				end
-				if n and tonumber(n) <= 15 then count = tonumber(n) end
-				if msg:find("best storm gifts") or msg:find("stay for the golden gift") then count = 15 end
+				if n and tonumber(n) <= stormCfg.maxGifts then count = tonumber(n) end
+				if msg:find("best storm gifts") or msg:find("stay for the golden gift") then count = stormCfg.maxGifts end
 				if msg:find("candy%s*cane%s*storm") then
 					ended = ended or msg:find("ended") or msg:find("is over")
 					world = worldInMessage(msg) or world
@@ -4412,6 +4480,7 @@ do
 		end
 		local id = table.concat(ids, " "):lower():gsub("[^%w]", "")
 		if id:find("merchant") or id:find("shop") then return end
+		if CollectionService:HasTag(obj, stormCfg.caneTag) then return "storm" end
 		local golden = id:find("golden") or id:find("giftgold") or obj:GetAttribute("Golden") == true
 		if golden and (id:find("gift") or id:find("present")) then return "golden" end
 		if id:find("stormgift") or id:find("giftstorm") or id:find("candycanegift")
@@ -4444,12 +4513,23 @@ do
 				if world and isModelInWorld(marker, world) then camp = marker end
 			end
 		end
+		local seenGiftModels = {}
 		for _, enemy in ipairs(collectEnemyModels()) do
 			local kind = giftKind(enemy)
 			if not kind then continue end
 			if storm and not isModelInWorld(enemy, storm.world) then continue end
 			if kind ~= "ordinary" then world = world or giftWorld(enemy) or (storm and storm.world) or current end
+			seenGiftModels[enemy] = true
 			table.insert(gifts, {model = enemy, kind = kind})
+		end
+		for _, cane in ipairs(CollectionService:GetTagged(stormCfg.caneTag)) do
+			if not seenGiftModels[cane] then
+				if not storm or isModelInWorld(cane, storm.world) then
+					world = world or giftWorld(cane) or (storm and storm.world) or current
+					seenGiftModels[cane] = true
+					table.insert(gifts, {model = cane, kind = "storm"})
+				end
+			end
 		end
 		if completedWorld ~= world then completedWorld = nil end
 		if not storm then
@@ -4472,14 +4552,17 @@ do
 				break
 			end
 			local part = gift.model:FindFirstChild("HumanoidRootPart") or gift.model.PrimaryPart
-			local distance = root and (root.Position - part.Position).Magnitude or 0
-			if distance < nearest then best, nearest = gift, distance end
+			if part then
+				local distance = root and (root.Position - part.Position).Magnitude or 0
+				if distance < nearest then best, nearest = gift, distance end
+			end
 		end
 		storm.target = best and best.model
 		storm.golden = best and best.kind == "golden"
 		-- A spawn gap at 15/15 is expected. Keep watching while the HUD is
 		-- visible, with a finite grace period if it disappears between waves.
-		local gap = storm.count == 15 and 90 or 25
+		local inSchedule = stormCfg.interval > 0 and (((os.time() - stormCfg.offset) % stormCfg.interval) <= 1200)
+		local gap = (storm.count == stormCfg.maxGifts or inSchedule) and 90 or 25
 		if now - storm.lastSeen > gap or now - storm.started > 1200 then storm.done = true end
 	end
 
@@ -4836,7 +4919,12 @@ do
 				clearRun("Fight timed out. Rechecking in one minute.")
 				return false
 			end
-			run.position = (run.target:FindFirstChild("HumanoidRootPart") or run.target.PrimaryPart).Position
+			local tPart = run.target:FindFirstChild("HumanoidRootPart") or run.target.PrimaryPart
+			if not tPart then
+				run.target = nil
+				return false
+			end
+			run.position = tPart.Position
 			state.eventStatus = "Fighting " .. run.target.Name
 			state.currentTarget = run.target
 			engageWaveEnemy(run.target, label, "[Event]")
@@ -5621,48 +5709,6 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				if state.restoreIdentity then state.restoreIdentity() end
 			end
-		elseif topTask == "autoDungeon" and state.autoDungeon and state.dungeonAutoStart and net then
-			if (os.clock() - (state.lastDungeonAction or 0)) >= 4 then
-				state.lastDungeonAction = os.clock()
-				recordPreRunServer()
-				local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
-				if not curLob then
-					if LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" and state.warpToChampionCity then
-						state.warpToChampionCity(statusLabel)
-						task.wait(0.8)
-					end
-					local maps = workspace:FindFirstChild("Maps")
-					local city = maps and maps:FindFirstChild("champion_city")
-					local altar = city and city:FindFirstChild("LobbyDungeonAltar")
-					local prompt = altar and altar:FindFirstChildWhichIsA("ProximityPrompt", true)
-					local altarPos = (prompt and getPromptPosition(prompt)) or (altar and findInstancePosition(altar))
-					local _, _, hrp = getCharacterParts()
-					if hrp and altarPos and (hrp.Position - altarPos).Magnitude > 14 then
-						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Moving to Dungeon Portal..." end) end
-						moveToCFrame(hrp, CFrame.new(altarPos + Vector3.new(0, 2, 4)), true)
-						task.wait(0.15)
-					end
-					if prompt and prompt.Enabled then triggerPrompt(prompt) end
-					if ClientLobbyService and ClientLobbyService.EnterPortal then
-						pcall(ClientLobbyService.EnterPortal, "dungeon")
-					elseif net:FindFirstChild("Lobby_EnterPortal") then
-						pcall(function() net.Lobby_EnterPortal:FireServer("dungeon") end)
-					end
-					task.wait(0.45)
-				end
-				local dId, dRank = state.dungeonId or "castle", state.dungeonRank or "E"
-				if ClientLobbyService and ClientLobbyService.SetChosenDungeon then
-					pcall(ClientLobbyService.SetChosenDungeon, dId, dRank)
-				elseif net:FindFirstChild("Lobby_SetChosenDungeon") then
-					pcall(function() net.Lobby_SetChosenDungeon:FireServer(dId, dRank) end)
-				end
-				task.wait(0.25)
-				if state.restoreIdentity then state.restoreIdentity() end
-				if state.eventHasPriority() then return end
-				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
-				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
-				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Queuing %s (Rank %s)", tostring(dId), tostring(dRank)) end) end
-			end
 		end
 		if state.towerAutoClaim and state.dismissResourcesGetPopup(statusLabel) then return end
 		if state.pendingTowerResult and state.towerAutoClaim and type(state.pendingTowerResult) == "table" and state.pendingTowerResult.runId then
@@ -5709,7 +5755,7 @@ local function stepAutoRaidAndStage(statusLabel)
 			state.raidWaitWarped = false
 		end
 		local topTask = state.getActivePriorityTask()
-		if topTask == "autoRaid" and state.autoRaid and (state.raidAutoStart or true) and net then
+		if topTask == "autoRaid" and state.autoRaid and state.raidAutoStart and net then
 			if (state.raidCooldownEnd or 0) > os.clock() then
 				if statusLabel and not state.autoFarm and not state.fullAutoQuest and not state.autoBoss then
 					local rem = math.max(0, math.ceil(state.raidCooldownEnd - os.clock()))
@@ -5813,9 +5859,10 @@ local function stepAutoRaidAndStage(statusLabel)
 			if ts and (os.clock() - state.lastTowerAction) >= 4 then
 				state.lastTowerAction = os.clock()
 				state.pendingTowerResult = nil
+				local teams, idx
 				if state.towerSwitchTeam and state.towerId == "elemental" then
-					local teams = getSelectedTowerTeams()
-					local idx = ((state.towerTeamIdx or 1) - 1) % #teams + 1
+					teams = getSelectedTowerTeams()
+					idx = ((state.towerTeamIdx or 1) - 1) % #teams + 1
 					local targetSlot = teams[idx]
 					local curSlot = state.getActiveTeamSlot()
 					if curSlot and curSlot ~= targetSlot then
@@ -5839,7 +5886,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				recordPreRunServer()
 				if statusLabel then pcall(function() statusLabel.Text = "  [Tower] Starting " .. tostring(state.towerId) end) end
 				local okStart = pcall(function() ts:InvokeServer(state.towerId) end)
-				if okStart and state.towerSwitchTeam and state.towerId == "elemental" then
+				if okStart and state.towerSwitchTeam and state.towerId == "elemental" and teams and #teams > 0 and idx then
 					state.towerTeamIdx = (idx % #teams) + 1
 				end
 				if state.restoreIdentity then state.restoreIdentity() end
@@ -6472,7 +6519,9 @@ do
 	createDropdown({ parent=rwL, title="Sources", pos=UDim2.fromOffset(8,48), size=UDim2.new(1,-16,0,30), multi=true, setTable=state.rewardSources, getItems=function() return CHOICES.REWARD_SOURCE end, getDisplayText=function() local c=0 for _,v in pairs(state.rewardSources) do if v then c=c+1 end end return c.." enabled" end })
 	createPrimaryButton(rwL, "Claim All Selected Now", UDim2.fromOffset(8,86), UDim2.new(1,-16,0,32), THEME.accent, function() task.spawn(runAutoClaimRewards, statusBadge, true) end)
 	createToggleRow(rwL, "Auto Collect Christmas Gifts (30m)", UDim2.fromOffset(8,124), UDim2.new(1,-16,0,30), state.autoChristmasGifts, THEME.amber, function(v) state.autoChristmasGifts=v if v then state.lastChristmasGiftCheck=0 end end)
-	mkLbl(rwL, UDim2.fromOffset(10,160), UDim2.new(1,-20,0,96), "Daily Bonus, Holiday Calendar, Milestones, Season Pass, Countdown Pack, Free Store Claims, Discoveries & Christmas Gifts.", THEME.muted, 11, true)
+	createToggleRow(rwL, "Auto Use Frozen Hearts", UDim2.fromOffset(8,158), UDim2.new(1,-16,0,28), state.autoFrozenHearts, THEME.accentSoft, function(v) state.autoFrozenHearts=v if v then state.lastFrozenHeartCheck=0 end end)
+	createPrimaryButton(rwL, "Use Frozen Hearts Now", UDim2.fromOffset(8,190), UDim2.new(1,-16,0,30), THEME.accent, function() task.spawn(state.runUseFrozenHearts, statusBadge, true) end)
+	mkLbl(rwL, UDim2.fromOffset(10,226), UDim2.new(1,-20,0,76), "Daily Bonus, Holiday Calendar, Milestones, Season Pass, Countdown Pack, Free Store Claims, Discoveries, Essence Extractor, Frozen Hearts & Christmas Gifts.", THEME.muted, 11, true)
 	mkLbl(rwR, UDim2.fromOffset(10,8), UDim2.new(1,-20,0,20), "Code Redeemer (Single or Batch):", THEME.text, 11, false, Enum.Font.GothamBold)
 	local codeBox = Instance.new("TextBox", rwR)
 	codeBox.Position, codeBox.Size, codeBox.BackgroundColor3, codeBox.BackgroundTransparency, codeBox.TextColor3 = UDim2.fromOffset(8,32), UDim2.new(1,-16,0,130), THEME.bg, 0.34, THEME.text
@@ -6528,10 +6577,11 @@ do
 	createDropdown({ parent=uR, title="Trait Pool", pos=UDim2.fromOffset(8,40), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitPool", getItems=function() return CHOICES.TRAIT_POOL end, getDisplayText=function() return state.traitPool == "holiday" and "Holiday" or "Normal" end })
 	createDropdown({ parent=uR, title="Trait Slot", pos=UDim2.fromOffset(8,72), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitSlot", getItems=function() return CHOICES.TRAIT_SLOT end, getDisplayText=function() for _,c in ipairs(CHOICES.TRAIT_SLOT) do if c.value==state.traitSlot then return c.label end end return tostring(state.traitSlot) end })
 	createDropdown({ parent=uR, title="Target Traits", pos=UDim2.fromOffset(8,104), size=UDim2.new(1,-16,0,28), multi=true, setTable=state.targetTraits, getItems=getTraitChoices, getDisplayText=function() local c=0 for _,v in pairs(state.targetTraits) do if v then c=c+1 end end return c==0 and "Select Traits..." or (c.." target(s)") end })
-	createToggleRow(uR, "Safety Guard (Keep Mythic/Secret)", UDim2.fromOffset(8,136), UDim2.new(1,-16,0,28), state.traitSafetyGuard, THEME.amber, function(v) state.traitSafetyGuard=v end)
-	uiRefs.traitRollBtn = createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,168), UDim2.new(1,-16,0,32), "autoTraitReroll")
-	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,204), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
-	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,238), UDim2.new(1,-20,0,84), "Tokens: 0 | Holiday: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
+	createDropdown({ parent=uR, title="Reserve", pos=UDim2.fromOffset(8,136), size=UDim2.new(1,-16,0,28), multi=false, stateKey="traitMinTokens", getItems=function() return CHOICES.TOKEN_RESERVE end, getDisplayText=function() local r=tonumber(state.traitMinTokens) or 0 return r==0 and "No Reserve (0)" or ("Reserve "..r) end })
+	createToggleRow(uR, "Safety Guard (Keep Mythic/Secret)", UDim2.fromOffset(8,168), UDim2.new(1,-16,0,28), state.traitSafetyGuard, THEME.amber, function(v) state.traitSafetyGuard=v end)
+	uiRefs.traitRollBtn = createStateButton(uR, "Auto Roll Trait", UDim2.fromOffset(8,200), UDim2.new(1,-16,0,32), "autoTraitReroll")
+	createPrimaryButton(uR, "Roll Trait Once", UDim2.fromOffset(8,236), UDim2.new(1,-16,0,28), THEME.accent, function() task.spawn(runTraitRerollStep, statusBadge) end)
+	uiRefs.unitTraitInfoLbl = mkLbl(uR, UDim2.fromOffset(10,270), UDim2.new(1,-20,0,72), "Tokens: 0 | Holiday: 0\nTrait Unit: None", Color3.fromRGB(147,197,253), 11, true, Enum.Font.GothamSemibold)
 end
 
 -- 8. RAIDS, TOWER & STAGES PAGE
@@ -7280,7 +7330,8 @@ end)
 local function shutdownHub(shouldRetreat)
 	state.cancelEvent()
 	closeActiveDropdown() state.running=false state.autoFarm=false state.fullAutoQuest=false state.autoGetQuests=false
-	state.autoBoss=false state.autoSummon=false state.autoTraitReroll=false state.autoStatReroll=false state.autoEquipBestBase=false state.autoRaid=false state.autoStage=false state.autoTower=false state.autoDungeon=false
+	state.autoBoss=false state.autoSummon=false state.autoTraitReroll=false state.autoStatReroll=false state.autoEquipBestBase=false state.autoRaid=false state.autoStage=false state.autoTower=false state.autoDungeon=false state.autoDefense=false
+	if state.stopDungeonMove then state.stopDungeonMove() end
 	if state.applyAfkBlackScreen then state.applyAfkBlackScreen(false) end
 	cancelActiveTween() if shouldRetreat then retreatUnits() end for _, c in ipairs(state.connections) do pcall(function() c:Disconnect() end) end pcall(function() screenGui:Destroy() end)
 end
@@ -7356,6 +7407,7 @@ function state.fastStep()
 	if state.autoEquipBestBase and (os.clock() - state.lastEquipCheck) >= 3.0 then state.lastEquipCheck = os.clock() equipBestBaseStatsAction(statusBadge, true) end
 	if state.autoBuyMerchants and (os.clock() - state.lastMerchantCheck) >= 5.0 then state.lastMerchantCheck = os.clock() runAutoBuyMerchants(statusBadge, false) end
 	if state.autoClaimRewards and (os.clock() - state.lastRewardCheck) >= 6.0 then state.lastRewardCheck = os.clock() runAutoClaimRewards(statusBadge, false) end
+	if state.autoFrozenHearts and (os.clock() - (state.lastFrozenHeartCheck or 0)) >= 8.0 then state.lastFrozenHeartCheck = os.clock() state.runUseFrozenHearts(statusBadge, false) end
 end
 task.spawn(function()
 	while state.running do
@@ -7506,6 +7558,8 @@ do
 			local target = hrp and findNearestInstanceEnemy(hrp.Position, false)
 			local stopWave = tonumber(state.defenseStopBossWave) or 0
 			local currentWave = getDefenseWave()
+			pickDefenseCardStep()
+			postDefenseGuardsStep()
 			if stopWave > 0 and currentWave and currentWave >= stopWave and (not target or isDefenseBossTarget(target)) then
 				cancelActiveTween()
 				if state._defenseBossStopWave ~= currentWave then
@@ -7515,8 +7569,6 @@ do
 				statusBadge.Text = string.format("  Defense: stopped at boss wave %d", currentWave)
 				return
 			end
-			pickDefenseCardStep()
-			postDefenseGuardsStep()
 			if state.defensePrioritizeGemChest and state.hasEligibleGemChest("All", state.openKeyChests) then
 				openEligibleChests("All", state.openKeyChests, statusBadge, true)
 				return
@@ -7529,9 +7581,11 @@ do
 		elseif state.defenseAutoStart and (workspace:GetAttribute("GamemodeId") or "overworld") == "overworld" and (os.clock() - (state.lastDefenseQueue or 0)) >= 20 then
 			if state.eventHasPriority() then return end
 			state.lastDefenseQueue = os.clock()
+			recordPreRunServer()
 			statusBadge.Text = "  Defense: starting solo run..."
 			fire("Lobby_SetChosenDefense", nil)
 			task.wait(2)
+			if state.restoreIdentity then state.restoreIdentity() end
 			if state.autoDefense and state.running and not state.eventHasPriority() then fire("Lobby_SetReady", true) end
 		end
 	end
@@ -7635,6 +7689,20 @@ function state.mainStep()
 							wn = activeQWorld
 						elseif desertFarm then
 							state.huntingMiniBossWorld, state.lastMiniBossTarget = nil, nil
+							local fallY = math.max((workspace.FallenPartsDestroyHeight or -500) + 60, -80)
+							if hrp.Position.Y < fallY and (os.clock() - (state._lastVoidFallReturn or 0)) >= 3.0 then
+								local vNet = ReplicatedStorage:FindFirstChild("Network")
+								local vRem = vNet and vNet:FindFirstChild("VoidFall_Return")
+								if vRem and vRem:IsA("RemoteFunction") then
+									state._lastVoidFallReturn = os.clock()
+									cancelActiveTween()
+									local okV = pcall(function() return vRem:InvokeServer() end)
+									if okV then
+										statusBadge.Text = "  [Race] Void fall recovered"
+										return
+									end
+								end
+							end
 							if not state.isDesertWorld(LocalPlayer:GetAttribute("OverworldWorldId")) then
 								state.currentTarget, state.clickedTarget = nil, nil
 								cancelActiveTween()
