@@ -6130,8 +6130,9 @@ local function stepAutoRaidAndStage(statusLabel)
 				local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
 				local inDungeonLobby = type(curLob) == "table" and (
 					curLob.gamemodeId == "dungeon" or curLob.GamemodeId == "dungeon"
-					or curLob.mode == "dungeon" or curLob.kind == "dungeon"
+					or curLob.gamemode == "dungeon" or curLob.mode == "dungeon" or curLob.kind == "dungeon"
 					or curLob.portalId == "dungeon" or curLob.dungeonId ~= nil
+					or (type(curLob.gamemodeData) == "table" and (curLob.gamemodeData.dungeonId ~= nil or curLob.gamemodeData.dungeonRank ~= nil))
 				)
 				if curLob and not inDungeonLobby then
 					if net:FindFirstChild("Lobby_Leave") then pcall(function() net.Lobby_Leave:FireServer() end) end
@@ -6204,39 +6205,61 @@ local function stepAutoRaidAndStage(statusLabel)
 				if state.eventHasPriority() then return end
 				if ClientLobbyService then
 					if ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true) end
-					if ClientLobbyService.Start then pcall(ClientLobbyService.Start) end
-					if ClientLobbyService.StartNow then pcall(ClientLobbyService.StartNow) end
+					for k, fn in pairs(ClientLobbyService) do
+						if type(fn) == "function" then
+							local kl = tostring(k):lower()
+							if kl:find("start") or kl:find("launch") then
+								pcall(fn)
+							end
+						end
+					end
 				end
-				for _, rName in ipairs({"Lobby_SetReady", "Lobby_Start", "Lobby_StartNow", "Dungeon_Start"}) do
-					local r = net:FindFirstChild(rName)
-					if r and r:IsA("RemoteEvent") then
-						if rName == "Lobby_SetReady" then pcall(function() r:FireServer(true) end)
-						else pcall(function() r:FireServer() end) end
+				for _, r in ipairs(net:GetChildren()) do
+					local rn = r.Name:lower()
+					if rn == "lobby_setready" then
+						if r:IsA("RemoteEvent") then pcall(function() r:FireServer(true) end) end
+					elseif (rn:find("^lobby_") or rn:find("^dungeon_")) and (rn:find("start") or rn:find("launch") or rn:find("begin")) then
+						if r:IsA("RemoteEvent") then pcall(function() r:FireServer() end)
+						elseif r:IsA("RemoteFunction") then pcall(function() r:InvokeServer() end) end
 					end
 				end
 				if PlayerGui then
+					local function triggerGuiBtn(btn)
+						if not btn or not btn:IsA("GuiButton") then return false end
+						clickGuiButton(btn)
+						if getconnections then
+							pcall(function()
+								for _, sig in ipairs({btn.Activated, btn.MouseButton1Click, btn.MouseButton1Down, btn.MouseButton1Up}) do
+									for _, conn in ipairs(getconnections(sig)) do conn:Fire() end
+								end
+							end)
+						end
+						pcall(function()
+							local vim = game:GetService("VirtualInputManager")
+							local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
+							vim:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+							task.wait(0.05)
+							vim:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+						end)
+						return true
+					end
 					for _, gui in ipairs(PlayerGui:GetChildren()) do
 						if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "ACXStudio" and gui.Name ~= "ZckHub" and gui.Name ~= "DungeonSelect" then
-							for _, btn in ipairs(gui:GetDescendants()) do
-								if btn:IsA("GuiButton") and btn.Visible then
-									local txt = btn.Text
-									if type(txt) ~= "string" or txt:match("^%s*$") then
-										local tl = btn:FindFirstChildWhichIsA("TextLabel", true)
-										txt = tl and tl.Text or ""
-									end
-									local low = tostring(txt):lower():gsub("^%s+", ""):gsub("%s+$", "")
+							local clickedStart = false
+							for _, d in ipairs(gui:GetDescendants()) do
+								if (d:IsA("GuiButton") or d:IsA("TextLabel")) and d.Visible then
+									local txt = d.Text
+									local low = type(txt) == "string" and txt:lower():gsub("<[^>]+>", ""):gsub("^%s+", ""):gsub("%s+$", "") or ""
 									if low == "start" or low == "start dungeon" then
-										clickGuiButton(btn)
-										if getconnections then
-											pcall(function()
-												for _, conn in ipairs(getconnections(btn.Activated)) do conn:Fire() end
-												for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do conn:Fire() end
-											end)
+										local targetBtn = d:IsA("GuiButton") and d or d:FindFirstAncestorWhichIsA("GuiButton") or (d.Parent and d.Parent:FindFirstChildWhichIsA("GuiButton"))
+										if targetBtn and targetBtn.Visible and triggerGuiBtn(targetBtn) then
+											clickedStart = true
+											break
 										end
-										break
 									end
 								end
 							end
+							if clickedStart then break end
 						end
 					end
 				end
