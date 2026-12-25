@@ -792,7 +792,7 @@ end
 
 local function isEnemyAlive(model)
 	if not model or not model.Parent or Players:GetPlayerFromCharacter(model) or isChampionModel(model) then return false end
-	if not (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart) then return false end
+	if not (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")) then return false end
 	local hostiles, _, _, sealed = scanEcsUnits()
 	if sealed[model] or (not hostiles[model] and model:FindFirstAncestor("Geometry")) then return false end
 	return state.enemyHealth(model, hostiles[model]) > 0
@@ -2419,11 +2419,9 @@ local function collectEnemyModels()
 	for mdl in pairs(hostiles) do
 		if isEnemyAlive(mdl) and not seen[mdl] then seen[mdl] = true table.insert(out, mdl) end
 	end
-	if next(hostiles) == nil then
-		for _, child in ipairs(workspace:GetChildren()) do
-			if child:IsA("Model") and not seen[child] and not sealedHostiles[child] and isEnemyAlive(child) then
-				seen[child] = true table.insert(out, child)
-			end
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child:IsA("Model") and not seen[child] and not sealedHostiles[child] and isEnemyAlive(child) then
+			seen[child] = true table.insert(out, child)
 		end
 	end
 	return out
@@ -4074,7 +4072,7 @@ end
 local function engageWaveEnemy(target, statusLabel, prefix)
 	local _, hum, hrp = getCharacterParts()
 	if not hrp or not target then return end
-	local tH = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
+	local tH = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart or target:FindFirstChildWhichIsA("BasePart")
 	if not tH then return end
 	local goalCF = CFrame.lookAt((tH.CFrame * CFrame.new(0, state.offsetY, state.offsetZ)).Position, tH.Position)
 	local dist = (hrp.Position - tH.Position).Magnitude
@@ -4566,7 +4564,7 @@ end
 		interval = (state._updateConfigs.CandyStorm and tonumber(state._updateConfigs.CandyStorm.INTERVAL_SECONDS)) or 3600,
 		offset = (state._updateConfigs.CandyStorm and tonumber(state._updateConfigs.CandyStorm.OFFSET_SECONDS)) or 1800,
 	}
-	local storm, nextStormScan, completedWorld
+	local storm, nextStormScan, completedWorld, completedAt
 	local announcedWorld, announcementUntil, nextAnnouncementScan
 
 	local function worldInMessage(message)
@@ -4599,11 +4597,10 @@ end
 			if not gui.Enabled and not state.afkHiddenGuis[gui] then continue end
 			for _, obj in ipairs(gui:GetDescendants()) do
 				if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then continue end
-				local msg = obj.Text:lower()
-				if not (msg:find("storm") or msg:find("gifts") or msg:find("/%s*" .. stormCfg.maxGifts)) then continue end
+				local msg = obj.Text:gsub("<[^>]+>", ""):lower()
+				if not (msg:find("storm") or msg:find("gift") or msg:find("/%s*" .. stormCfg.maxGifts)) then continue end
 				if not visibleText(obj, gui) then continue end
-				msg = msg:gsub("<[^>]+>", "")
-				local n = msg:match("gifts%s*:?%s*(%d+)%s*/%s*" .. stormCfg.maxGifts .. "%f[%D]")
+				local n = msg:match("gifts?%s*:?%s*(%d+)%s*/%s*" .. stormCfg.maxGifts .. "%f[%D]")
 				if not n and (obj.Name .. obj.Parent.Name):lower():find("gift") then
 					n = msg:match("^(%d+)%s*/%s*" .. stormCfg.maxGifts .. "%s*$")
 				end
@@ -4614,8 +4611,8 @@ end
 					world = worldInMessage(msg) or world
 					if not world and obj.Parent ~= gui then
 						for _, sibling in ipairs(obj.Parent:GetChildren()) do
-							if sibling:IsA("TextLabel") and sibling.Visible and sibling ~= obj then
-								world = worldInMessage(sibling.Text:lower())
+							if (sibling:IsA("TextLabel") or sibling:IsA("TextButton")) and sibling.Visible and sibling ~= obj then
+								world = worldInMessage(sibling.Text:gsub("<[^>]+>", ""):lower())
 								if world then break end
 							end
 						end
@@ -4634,9 +4631,9 @@ end
 		end
 		local id = table.concat(ids, " "):lower():gsub("[^%w]", "")
 		if id:find("merchant") or id:find("shop") then return end
-		if CollectionService:HasTag(obj, stormCfg.caneTag) then return "storm" end
 		local golden = id:find("golden") or id:find("giftgold") or obj:GetAttribute("Golden") == true
-		if golden and (id:find("gift") or id:find("present")) then return "golden" end
+		if golden and (id:find("gift") or id:find("present") or CollectionService:HasTag(obj, stormCfg.caneTag)) then return "golden" end
+		if CollectionService:HasTag(obj, stormCfg.caneTag) then return "storm" end
 		if id:find("stormgift") or id:find("giftstorm") or id:find("candycanegift")
 			or id:find("candycanestorm") then return "storm" end
 		if id:find("christmasgift") or id:find("christmaspresent") or obj.Name:lower() == "gift" then return "ordinary" end
@@ -4644,6 +4641,19 @@ end
 
 	local function giftWorld(obj)
 		return obj:GetAttribute("WorldId") or obj:GetAttribute("OverworldWorldId") or worldOfInstance(obj)
+	end
+
+	local function isStormTargetInWorld(obj, targetWorld)
+		if not targetWorld then return true end
+		local explicit = giftWorld(obj)
+		if explicit and explicit ~= "" then
+			return explicit == targetWorld or (state.isDesertWorld(explicit) and state.isDesertWorld(targetWorld))
+		end
+		local maps = workspace:FindFirstChild("Maps")
+		if maps and maps:FindFirstChild(targetWorld) then
+			return isModelInWorld(obj, targetWorld)
+		end
+		return LocalPlayer:GetAttribute("OverworldWorldId") == targetWorld
 	end
 
 	local function scanStorm()
@@ -4656,36 +4666,36 @@ end
 		end
 		local current = LocalPlayer:GetAttribute("OverworldWorldId")
 		if announcementUntil and announcementUntil > now then world = world or announcedWorld end
-		announcementUntil, announcedWorld, nextAnnouncementScan = nil, nil, nil
+		nextAnnouncementScan = nil
 		if not world and count then world = (storm and storm.world) or current end
 		local gifts, camp = {}, nil
 		for _, marker in ipairs(CollectionService:GetTagged("OverworldCampMarker")) do
 			if marker:GetAttribute("CampStanding") ~= true then continue end
 			local kind = giftKind(marker)
 			if kind == "storm" or kind == "golden" then
-				if not storm or isModelInWorld(marker, storm.world) then world = world or giftWorld(marker) end
-				if world and isModelInWorld(marker, world) then camp = marker end
+				if not storm or isStormTargetInWorld(marker, storm.world) then world = world or giftWorld(marker) end
+				if world and isStormTargetInWorld(marker, world) then camp = marker end
 			end
 		end
 		local seenGiftModels, propCanes = {}, {}
 		for _, enemy in ipairs(collectEnemyModels()) do
 			local kind = giftKind(enemy)
-			if not kind and storm and isModelInWorld(enemy, storm.world) then
+			if not kind and storm and isStormTargetInWorld(enemy, storm.world) then
 				local enLow = enemy.Name:lower()
-				if (enLow:find("gift") or enLow:find("present") or enLow:find("candy")) and not (enLow:find("merchant") or enLow:find("shop")) then
+				if (enLow:find("gift") or enLow:find("present") or enLow:find("candy[_%s]?cane")) and not (enLow:find("merchant") or enLow:find("shop")) then
 					kind = enLow:find("gold") and "golden" or "storm"
 				end
 			end
-			if not kind then continue end
-			if storm and not isModelInWorld(enemy, storm.world) then continue end
+			if not kind or kind == "ordinary" then continue end
+			if storm and not isStormTargetInWorld(enemy, storm.world) then continue end
 			if not isEnemyAlive(enemy) then continue end
-			if kind ~= "ordinary" then world = world or giftWorld(enemy) or (storm and storm.world) or current end
+			world = world or giftWorld(enemy) or (storm and storm.world) or current
 			seenGiftModels[enemy] = true
 			table.insert(gifts, {model = enemy, kind = kind, isEnemy = true})
 		end
 		for _, cane in ipairs(CollectionService:GetTagged(stormCfg.caneTag)) do
 			if cane and cane.Parent and not seenGiftModels[cane] then
-				if not storm or isModelInWorld(cane, storm.world) then
+				if not storm or isStormTargetInWorld(cane, storm.world) then
 					world = world or giftWorld(cane) or (storm and storm.world) or current
 					seenGiftModels[cane] = true
 					camp = camp or cane
@@ -4700,10 +4710,11 @@ end
 				end
 			end
 		end
-		if not world and announcementUntil and announcementUntil > os.clock() and announcedWorld then
+		if not world and announcementUntil and announcementUntil > now and announcedWorld then
 			world = announcedWorld
 		end
-		if completedWorld ~= world then completedWorld = nil end
+		if completedAt and now - completedAt > 300 then completedWorld, completedAt = nil, nil end
+		if world and completedWorld ~= world then completedWorld, completedAt = nil, nil end
 		if not storm then
 			if not world or completedWorld == world then return end
 			storm = { world = world, started = now, lastSeen = now }
@@ -4713,14 +4724,14 @@ end
 			storm.done = true
 			return
 		end
-		if world then storm.lastSeen = now end
+		if world or #gifts > 0 or #propCanes > 0 or camp then storm.lastSeen = now end
 		storm.count = count or storm.count
 		storm.camp = camp
 		local _, _, root = getCharacterParts()
 		local best, nearest = nil, math.huge
 		local pool = #gifts > 0 and gifts or propCanes
 		for _, gift in ipairs(pool) do
-			if not isModelInWorld(gift.model, storm.world) then continue end
+			if not isStormTargetInWorld(gift.model, storm.world) then continue end
 			if gift.kind == "golden" then
 				best = gift
 				break
@@ -4756,14 +4767,14 @@ end
 			cancelActiveTween()
 			retreatUnits()
 		end
-		storm, nextStormScan, completedWorld = nil, nil, nil
+		storm, nextStormScan, completedWorld, completedAt = nil, nil, nil, nil
 		announcedWorld, announcementUntil, nextAnnouncementScan = nil, nil, nil
 	end
 
 	function state.stormOverview()
 		if not state.autoCandyCaneStorm then return "Auto Candy Cane Storm is off" end
 		if not storm then return "Watching for a storm in any city" end
-		return storm.world .. "  ·  Gifts " .. (storm.count or "?") .. "/15\n" .. (storm.phase or "Storm detected")
+		return storm.world .. "  ·  Gifts " .. (storm.count or "?") .. "/" .. stormCfg.maxGifts .. "\n" .. (storm.phase or "Storm detected")
 	end
 
 	local function leaveActiveLobbyQueue()
@@ -4782,7 +4793,7 @@ end
 		if storm.done or (storm.foughtGolden and not isEnemyAlive(storm.foughtGolden)) then
 			local world = storm.world
 			state.cancelStorm()
-			completedWorld = world
+			completedWorld, completedAt = world, now
 			return false
 		end
 		if not storm.active then
@@ -4792,29 +4803,38 @@ end
 			retreatUnits()
 			leaveActiveLobbyQueue()
 		end
+		local targetPrompt
+		if storm.target and storm.target.Parent then
+			for _, pr in ipairs(storm.target:GetDescendants()) do
+				if pr:IsA("ProximityPrompt") and pr.Enabled then targetPrompt = pr break end
+			end
+		end
 		if LocalPlayer:GetAttribute("OverworldWorldId") ~= storm.world and not storm.arrived then
 			storm.phase = "Traveling to the storm"
 			if not storm.travelAt then
 				storm.travelAt = now
 				executeTeleport({kind = "world", worldId = storm.world}, label)
+				if label then pcall(function() label.Text = "  Storm: " .. storm.phase end) end
 				return true
 			elseif now - storm.travelAt > 20 then
 				storm.done = true
 			end
-		elseif storm.target and storm.target.Parent and storm.target:IsA("BasePart") then
+		elseif storm.target and storm.target.Parent and (targetPrompt or (storm.target:IsA("BasePart") and not isEnemyAlive(storm.target))) then
 			storm.arrived = true
 			storm.phase = storm.golden and "Collecting Golden Candy Cane" or "Collecting Candy Cane"
 			local _, _, root = getCharacterParts()
-			if root then
-				moveToCFrame(root, CFrame.new(storm.target.Position + Vector3.new(0, 2, 0)), false)
+			local pos = findInstancePosition(storm.target)
+			if root and pos then
+				moveToCFrame(root, CFrame.new(pos + Vector3.new(0, 2, 0)), false)
 				for _, pr in ipairs(storm.target:GetDescendants()) do
 					if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end
 				end
 			end
+			if label then pcall(function() label.Text = "  Storm: " .. storm.phase end) end
 			return true
 		elseif isEnemyAlive(storm.target) then
 			storm.arrived = true
-			storm.phase = storm.count == 15 and "Farming candy canes until the Golden Gift" or "Farming storm gifts"
+			storm.phase = storm.count == stormCfg.maxGifts and "Farming candy canes until the Golden Gift" or "Farming storm gifts"
 			if storm.golden then
 				storm.foughtGolden = storm.target
 				storm.phase = "Fighting the Golden Gift"
@@ -4824,7 +4844,9 @@ end
 			return true
 		else
 			storm.arrived = true
-			storm.phase = storm.count == 15 and "Waiting for the Golden Gift" or "Waiting for gifts"
+			storm.target = nil
+			nextStormScan = nil
+			storm.phase = storm.count == stormCfg.maxGifts and "Waiting for the Golden Gift" or "Waiting for gifts"
 			if state.currentTarget then
 				state.currentTarget = nil
 				cancelActiveTween()
@@ -8268,7 +8290,7 @@ function state.mainStep()
 							state.currentTarget = target
 						end
 						if target then
-							local tH = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
+							local tH = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart or target:FindFirstChildWhichIsA("BasePart")
 							if tH then
 								local goalCF = CFrame.lookAt((tH.CFrame * CFrame.new(0, state.offsetY, state.offsetZ)).Position, tH.Position)
 								local dist = (hrp.Position - tH.Position).Magnitude
