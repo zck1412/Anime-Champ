@@ -5326,7 +5326,7 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		if mrGui then
 			local sawRetryOrNext = false
 			for _, d in ipairs(mrGui:GetDescendants()) do
-				if d:IsA("TextLabel") and d.Visible and type(d.Text) == "string" and d.Text ~= "" then
+				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and type(d.Text) == "string" and d.Text ~= "" then
 					local low = d.Text:lower()
 					if low:find("regroup in champion city") then
 						if not (low:find("retry") or low:find("next tier") or low:find("next world")) then
@@ -5356,19 +5356,12 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 		if cdSecs and cdSecs > 0 then
 			state.raidCooldownEnd = os.clock() + cdSecs
 			state.raidCooldownUnixEnd = os.time() + cdSecs
-			if not state.raidWaitFallbackFarm then
-				saveConfig()
-				if statusLabel then
-					pcall(function() statusLabel.Text = string.format("  [Raid] Waiting %d:%02d (Stay)", math.floor(cdSecs / 60), cdSecs % 60) end)
-				end
-				return true
-			end
 			state.raidWaitWarped = false
 			state.pendingPostRunReturn = true
 			if state.autoExecuteOnTeleport then queueTeleportReload() end
 			saveConfig()
 			if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(statusLabel) then return true end
-			if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 12 then return true end
+			if state.matchVoteCastAt and (os.clock() - state.matchVoteCastAt) < 4 then return true end
 			state.matchVoteCastAt = os.clock()
 			local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
 			local lr = net and net:FindFirstChild("MatchResults_LeaveRun")
@@ -5376,10 +5369,33 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 			if ClientMatchResultsService and ClientMatchResultsService.RequestLeaveMatch then
 				pcall(ClientMatchResultsService.RequestLeaveMatch)
 			end
+			local ll = net and net:FindFirstChild("Lobby_Leave")
+			if ll then pcall(function() ll:FireServer() end) end
 			local vr2 = net and net:FindFirstChild("MatchResults_SetVote")
 			if vr2 then pcall(function() vr2:FireServer("lobby", true) end) end
+			if mrGui then
+				for _, btn in ipairs(mrGui:GetDescendants()) do
+					if btn:IsA("GuiButton") and btn.Visible then
+						local lbl = btn.Text
+						if type(lbl) ~= "string" or lbl == "" then
+							local tl = btn:FindFirstChildWhichIsA("TextLabel", true)
+							lbl = tl and tl.Text or ""
+						end
+						local lowLbl = tostring(lbl):lower()
+						if lowLbl:find("return") or lowLbl:find("lobby") or lowLbl:find("leave") then
+							clickGuiButton(btn)
+							if getconnections then
+								pcall(function()
+									for _, conn in ipairs(getconnections(btn.Activated)) do conn:Fire() end
+								end)
+							end
+							break
+						end
+					end
+				end
+			end
 			if statusLabel then
-				pcall(function() statusLabel.Text = string.format("  [Raid] CD %d:%02d -> Leaving to Champion City", math.floor(cdSecs / 60), cdSecs % 60) end)
+				pcall(function() statusLabel.Text = string.format("  [Raid] Limit/CD %d:%02d -> Returning to Lobby", math.floor(cdSecs / 60), cdSecs % 60) end)
 			end
 			return true
 		elseif onlyRegroup then
