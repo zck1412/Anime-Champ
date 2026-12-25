@@ -1,6 +1,6 @@
 -- ACX Studio: Complete Horizontal Sleek Hub (Auto Farm, Quests, Teleports, Merchants, Rewards, Summon, Traits, Units, Raids/Stages & Auto-Exec)
 
-local SCRIPT_VERSION = "v1.0.6"
+local SCRIPT_VERSION = "v1.0.7"
 local RAID_TIER_MENU_FLOOR = 30
 
 local Players = game:GetService("Players")
@@ -3843,12 +3843,7 @@ do
 			cancelActiveTween()
 			retreatUnits()
 		end
-		if run.lootAt then
-			collect()
-			label.Text = "  Event: " .. state.eventStatus
-			return true
-		end
-		if not isEnemyAlive(run.target) then
+		if not run.lootAt and not isEnemyAlive(run.target) then
 			observe()
 			run.target = isEnemyAlive(spotted) and spotted or nil
 		end
@@ -3890,7 +3885,10 @@ do
 		else
 			state.eventStatus = "Watching Champion City for the boss"
 		end
-		label.Text = "  Event: " .. state.eventStatus
+		-- The Event toggle can cancel this run while travel or collection yields.
+		if state.running and state.autoEvent and state.eventStatus then
+			label.Text = "  Event: " .. state.eventStatus
+		end
 		return true
 	end
 end

@@ -5,7 +5,7 @@ Automation & QoL hub for **Anime Champions X** (100% F2P-safe, no tester remotes
 ## Quick Start
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau?v=1.0.6"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zck1412/Anime-Champ/refs/heads/main/loader.luau?v=1.0.7"))()
 ```
 
 ## Champion City event
@@ -25,4 +25,4 @@ Near a scheduled visit the hub finishes the current raid and votes to return to 
 - Anti-AFK is enabled by default (`antiAfk = true`).
 - Always keep `ACXStudio/config.json` out of public commits so personal server/session IDs are never leaked.
 
-The current payload version is `v1.0.6`. The public loadstring tracks the `main` branch through `loader.luau`.
+The current payload version is `v1.0.7`. The public loadstring tracks the `main` branch through `loader.luau`.
