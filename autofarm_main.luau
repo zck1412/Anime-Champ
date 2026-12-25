@@ -4667,10 +4667,14 @@ end
 				end
 			end
 		end
+		if not world and announcementUntil and announcementUntil > os.clock() and announcedWorld then
+			world = announcedWorld
+		end
 		if completedWorld ~= world then completedWorld = nil end
 		if not storm then
 			if not world or completedWorld == world then return end
 			storm = { world = world, started = now, lastSeen = now }
+			announcedWorld, announcementUntil = nil, nil
 		end
 		if world and world ~= storm.world then
 			storm.done = true
@@ -4728,6 +4732,17 @@ end
 		return storm.world .. "  ·  Gifts " .. (storm.count or "?") .. "/15\n" .. (storm.phase or "Storm detected")
 	end
 
+	local function leaveActiveLobbyQueue()
+		if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, false) end
+		local net = ReplicatedStorage:FindFirstChild("Network")
+		if net then
+			local sr = net:FindFirstChild("Lobby_SetReady")
+			if sr then pcall(function() sr:FireServer(false) end) end
+			local ll = net:FindFirstChild("Lobby_Leave")
+			if ll then pcall(function() ll:FireServer() end) end
+		end
+	end
+
 	function state.stormStep(label)
 		local now = os.clock()
 		if storm.done or (storm.foughtGolden and not isEnemyAlive(storm.foughtGolden)) then
@@ -4741,6 +4756,7 @@ end
 			state.currentTarget, state.clickedTarget = nil, nil
 			cancelActiveTween()
 			retreatUnits()
+			leaveActiveLobbyQueue()
 		end
 		if LocalPlayer:GetAttribute("OverworldWorldId") ~= storm.world and not storm.arrived then
 			storm.phase = "Traveling to the storm"
@@ -4800,6 +4816,7 @@ end
 
 	function state.eventHasPriority()
 		if state.autoEvent and bossDue() then return true end
+		if state.autoCandyCaneStorm and announcementUntil ~= nil and announcementUntil > os.clock() then return true end
 		if (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
 		return state.eventBusy or state.stormPending() or bossPending()
 	end
@@ -4967,7 +4984,11 @@ end
 			return true
 		end
 		if gm ~= "overworld" then
-			if run or storm then state.cancelEvent() end
+			if run then state.cancelBossEvent() end
+			if storm then
+				if storm.active then state.eventBusy = false end
+				storm = nil
+			end
 			-- Remember a short-lived city announcement through match results.
 			-- Never move or engage a storm target inside an active instance.
 			if state.autoCandyCaneStorm and (not nextAnnouncementScan or os.clock() >= nextAnnouncementScan) then
@@ -4979,31 +5000,34 @@ end
 					announcedWorld, announcementUntil = world, os.clock() + 90
 				end
 			end
-			if state.autoEvent then
-				if bossDue() then
-					state.eventStatus = "Canceling " .. gm .. " for King Yeti!"
-					cancelActiveTween()
-					if state.stopDungeonMove then state.stopDungeonMove() end
-					retreatUnits()
-					if (os.clock() - lastLeaveAttempt) >= 4.0 then
-						lastLeaveAttempt = os.clock()
-						if state.autoExecuteOnTeleport then queueTeleportReload() end
-						saveConfig()
-						if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(label) then return true end
-						local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
-						local lr = net and net:FindFirstChild("MatchResults_LeaveRun")
-						if lr then pcall(function() lr:FireServer() end) end
-						if ClientMatchResultsService and ClientMatchResultsService.RequestLeaveMatch then
-							pcall(ClientMatchResultsService.RequestLeaveMatch)
-						end
-						local ll = net and net:FindFirstChild("Lobby_Leave")
-						if ll then pcall(function() ll:FireServer() end) end
-						local vr = net and net:FindFirstChild("MatchResults_SetVote")
-						if vr then pcall(function() vr:FireServer("lobby", true) end) end
+			local yetiDue = state.autoEvent and bossDue()
+			local stormDue = state.autoCandyCaneStorm and announcementUntil ~= nil and announcementUntil > os.clock()
+			if yetiDue or stormDue then
+				local reason = yetiDue and "King Yeti!" or "Candy Cane Storm!"
+				state.eventStatus = "Canceling " .. gm .. " for " .. reason
+				cancelActiveTween()
+				if state.stopDungeonMove then state.stopDungeonMove() end
+				retreatUnits()
+				if (os.clock() - lastLeaveAttempt) >= 4.0 then
+					lastLeaveAttempt = os.clock()
+					if state.autoExecuteOnTeleport then queueTeleportReload() end
+					saveConfig()
+					if state.returnServerMode ~= "lobby" and state.autoReturnPostRun and returnToCustomServer(label) then return true end
+					local net = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 5)
+					local lr = net and net:FindFirstChild("MatchResults_LeaveRun")
+					if lr then pcall(function() lr:FireServer() end) end
+					if ClientMatchResultsService and ClientMatchResultsService.RequestLeaveMatch then
+						pcall(ClientMatchResultsService.RequestLeaveMatch)
 					end
-					if label then pcall(function() label.Text = "  [Event] Leaving " .. gm .. " for King Yeti!" end) end
-					return true
+					local ll = net and net:FindFirstChild("Lobby_Leave")
+					if ll then pcall(function() ll:FireServer() end) end
+					local vr = net and net:FindFirstChild("MatchResults_SetVote")
+					if vr then pcall(function() vr:FireServer("lobby", true) end) end
 				end
+				if label then pcall(function() label.Text = "  [Event] Leaving " .. gm .. " for " .. reason end) end
+				return true
+			end
+			if state.autoEvent or state.autoCandyCaneStorm then
 				state.eventStatus = state.eventDue() and "Returning after this run" or "Monitoring during " .. gm
 			end
 			return false
@@ -5911,6 +5935,7 @@ local function stepAutoRaidAndStage(statusLabel)
 		return
 	end
 	if gm == "overworld" then
+		if state.eventHasPriority() then return end
 		if state.pendingPostRunReturn and state.autoReturnPostRun and state.returnServerMode ~= "lobby" then
 			if returnToCustomServer(statusLabel) then return end
 		end
