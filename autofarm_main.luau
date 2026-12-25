@@ -6190,10 +6190,6 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				local dId, dRank = state.dungeonId or "castle", state.dungeonRank or "E"
 				local liveLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
-				if type(liveLob) == "table" and liveLob.countdownEndsAt ~= nil then
-					if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Starting %s (Rank %s)...", tostring(dId), tostring(dRank)) end) end
-					return
-				end
 				local gd = type(liveLob) == "table" and liveLob.gamemodeData
 				if not (type(gd) == "table" and gd.dungeonId == dId and gd.dungeonRank == dRank) then
 					if ClientLobbyService and ClientLobbyService.SetChosenDungeon then
@@ -6206,26 +6202,35 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				if state.restoreIdentity then state.restoreIdentity() end
 				if state.eventHasPriority() then return end
-				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true) end
-				if net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
-				if ClientLobbyService and ClientLobbyService.Start then pcall(ClientLobbyService.Start) end
-				if net:FindFirstChild("Lobby_Start") then pcall(function() net.Lobby_Start:FireServer() end) end
+				if ClientLobbyService then
+					if ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true) end
+					if ClientLobbyService.Start then pcall(ClientLobbyService.Start) end
+					if ClientLobbyService.StartNow then pcall(ClientLobbyService.StartNow) end
+				end
+				for _, rName in ipairs({"Lobby_SetReady", "Lobby_Start", "Lobby_StartNow", "Dungeon_Start"}) do
+					local r = net:FindFirstChild(rName)
+					if r and r:IsA("RemoteEvent") then
+						if rName == "Lobby_SetReady" then pcall(function() r:FireServer(true) end)
+						else pcall(function() r:FireServer() end) end
+					end
+				end
 				if PlayerGui then
 					for _, gui in ipairs(PlayerGui:GetChildren()) do
-						if gui:IsA("ScreenGui") and gui.Enabled and (gui.Name:lower():find("lobby") or gui.Name:lower():find("party")) then
+						if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "ACXStudio" and gui.Name ~= "ZckHub" and gui.Name ~= "DungeonSelect" then
 							for _, btn in ipairs(gui:GetDescendants()) do
 								if btn:IsA("GuiButton") and btn.Visible then
 									local txt = btn.Text
-									if type(txt) ~= "string" or txt == "" then
+									if type(txt) ~= "string" or txt:match("^%s*$") then
 										local tl = btn:FindFirstChildWhichIsA("TextLabel", true)
 										txt = tl and tl.Text or ""
 									end
-									local low = tostring(txt):lower()
-									if low == "start" or low == "ready" or low:find("start dungeon") or low:find("start raid") then
+									local low = tostring(txt):lower():gsub("^%s+", ""):gsub("%s+$", "")
+									if low == "start" or low == "start dungeon" then
 										clickGuiButton(btn)
 										if getconnections then
 											pcall(function()
 												for _, conn in ipairs(getconnections(btn.Activated)) do conn:Fire() end
+												for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do conn:Fire() end
 											end)
 										end
 										break
