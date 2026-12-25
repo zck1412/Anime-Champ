@@ -6190,8 +6190,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				local dId, dRank = state.dungeonId or "castle", state.dungeonRank or "E"
 				local liveLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
-				local isReady = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.IsReady) and Fu.peek(ClientLobbyService.IsReady) == true
-				if type(liveLob) == "table" and (liveLob.countdownEndsAt ~= nil or isReady) then
+				if type(liveLob) == "table" and liveLob.countdownEndsAt ~= nil then
 					if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Starting %s (Rank %s)...", tostring(dId), tostring(dRank)) end) end
 					return
 				end
@@ -6199,18 +6198,44 @@ local function stepAutoRaidAndStage(statusLabel)
 				if not (type(gd) == "table" and gd.dungeonId == dId and gd.dungeonRank == dRank) then
 					if ClientLobbyService and ClientLobbyService.SetChosenDungeon then
 						pcall(ClientLobbyService.SetChosenDungeon, dId, dRank)
-					elseif net:FindFirstChild("Lobby_SetChosenDungeon") then
+					end
+					if net:FindFirstChild("Lobby_SetChosenDungeon") then
 						pcall(function() net.Lobby_SetChosenDungeon:FireServer(dId, dRank) end)
 					end
 					task.wait(0.25)
 				end
 				if state.restoreIdentity then state.restoreIdentity() end
 				if state.eventHasPriority() then return end
-				if not isReady then
-					if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
-					elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
+				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true) end
+				if net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
+				if ClientLobbyService and ClientLobbyService.Start then pcall(ClientLobbyService.Start) end
+				if net:FindFirstChild("Lobby_Start") then pcall(function() net.Lobby_Start:FireServer() end) end
+				if PlayerGui then
+					for _, gui in ipairs(PlayerGui:GetChildren()) do
+						if gui:IsA("ScreenGui") and gui.Enabled and (gui.Name:lower():find("lobby") or gui.Name:lower():find("party")) then
+							for _, btn in ipairs(gui:GetDescendants()) do
+								if btn:IsA("GuiButton") and btn.Visible then
+									local txt = btn.Text
+									if type(txt) ~= "string" or txt == "" then
+										local tl = btn:FindFirstChildWhichIsA("TextLabel", true)
+										txt = tl and tl.Text or ""
+									end
+									local low = tostring(txt):lower()
+									if low == "start" or low == "ready" or low:find("start dungeon") or low:find("start raid") then
+										clickGuiButton(btn)
+										if getconnections then
+											pcall(function()
+												for _, conn in ipairs(getconnections(btn.Activated)) do conn:Fire() end
+											end)
+										end
+										break
+									end
+								end
+							end
+						end
+					end
 				end
-				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Queuing %s (Rank %s)", tostring(dId), tostring(dRank)) end) end
+				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Starting %s (Rank %s)", tostring(dId), tostring(dRank)) end) end
 			end
 		end
 	end
