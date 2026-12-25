@@ -4523,11 +4523,12 @@ do
 			table.insert(gifts, {model = enemy, kind = kind})
 		end
 		for _, cane in ipairs(CollectionService:GetTagged(stormCfg.caneTag)) do
-			if not seenGiftModels[cane] then
+			if cane and cane.Parent and not seenGiftModels[cane] then
 				if not storm or isModelInWorld(cane, storm.world) then
 					world = world or giftWorld(cane) or (storm and storm.world) or current
 					seenGiftModels[cane] = true
-					table.insert(gifts, {model = cane, kind = "storm"})
+					local isGold = cane:GetAttribute("Golden") == true
+					table.insert(gifts, {model = cane, kind = isGold and "golden" or "storm"})
 				end
 			end
 		end
@@ -4551,7 +4552,7 @@ do
 				best = gift
 				break
 			end
-			local part = gift.model:FindFirstChild("HumanoidRootPart") or gift.model.PrimaryPart
+			local part = gift.model:IsA("BasePart") and gift.model or (gift.model:FindFirstChild("HumanoidRootPart") or gift.model.PrimaryPart)
 			if part then
 				local distance = root and (root.Position - part.Position).Magnitude or 0
 				if distance < nearest then best, nearest = gift, distance end
@@ -4615,6 +4616,17 @@ do
 			elseif now - storm.travelAt > 20 then
 				storm.done = true
 			end
+		elseif storm.target and storm.target.Parent and storm.target:IsA("BasePart") then
+			storm.arrived = true
+			storm.phase = storm.golden and "Collecting Golden Candy Cane" or "Collecting Candy Cane"
+			local _, _, root = getCharacterParts()
+			if root then
+				moveToCFrame(root, CFrame.new(storm.target.Position + Vector3.new(0, 2, 0)), false)
+				for _, pr in ipairs(storm.target:GetDescendants()) do
+					if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end
+				end
+			end
+			return true
 		elseif isEnemyAlive(storm.target) then
 			storm.arrived = true
 			storm.phase = storm.count == 15 and "Farming candy canes until the Golden Gift" or "Farming storm gifts"
