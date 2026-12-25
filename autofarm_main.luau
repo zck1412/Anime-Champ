@@ -4826,7 +4826,7 @@ end
 	function state.eventHasPriority()
 		if state.autoEvent and bossDue() then return true end
 		if state.autoCandyCaneStorm and announcementUntil ~= nil and announcementUntil > os.clock() then return true end
-		if (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" then return false end
+		if (workspace:GetAttribute("GamemodeId") or "overworld") ~= "overworld" and not isInYetiDen() then return false end
 		return state.eventBusy or state.stormPending() or bossPending()
 	end
 
@@ -4992,7 +4992,7 @@ end
 			end
 			return true
 		end
-		if gm ~= "overworld" then
+		if gm ~= "overworld" and not isInYetiDen() then
 			if run then state.cancelBossEvent() end
 			if storm then
 				if storm.active then state.eventBusy = false end
@@ -5046,7 +5046,7 @@ end
 		end
 		if not state.autoCandyCaneStorm and (storm or nextStormScan or nextAnnouncementScan) then state.cancelStorm() end
 		if nextAnnouncementScan then nextStormScan = nil end
-		if not run or (not run.position and not run.entryAt and not run.target) then
+		if not isInYetiDen() and (not run or (not run.position and not run.entryAt and not run.target)) then
 			if state.stormPending() then
 				if run then clearRun("Watching for King Yeti after the storm") end
 				return state.stormStep(label)
