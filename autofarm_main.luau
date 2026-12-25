@@ -7,7 +7,8 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
+local VirtualInputManager = select(2, pcall(game.GetService, game, "VirtualInputManager"))
+if typeof(VirtualInputManager) ~= "Instance" then VirtualInputManager = nil end
 local CollectionService = game:GetService("CollectionService")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
@@ -5960,6 +5961,11 @@ local THEME = {
 	purple = Color3.fromRGB(175, 122, 255), text = Color3.fromRGB(244, 246, 252), muted = Color3.fromRGB(152, 162, 182),
 }
 
+local uiRefs = {}
+local statusBadge
+local updateLiveLabels
+
+do
 local function addCorner(inst, r) Instance.new("UICorner", inst).CornerRadius = UDim.new(0, r or 8) return inst end
 local function addStroke(inst, c, trans)
 	local s = Instance.new("UIStroke", inst)
@@ -6070,7 +6076,6 @@ local glassBtn = mkTrafficDot(54, THEME.green, "+")
 
 mkLbl(header, UDim2.fromOffset(78, 0), UDim2.fromOffset(195, 40), "Zck Hub | ACX " .. SCRIPT_VERSION, THEME.text, 13, false, Enum.Font.GothamBold)
 
-local statusBadge
 do
 	local statusPill = Instance.new("Frame", header)
 	statusPill.Position, statusPill.Size, statusPill.BackgroundColor3, statusPill.BackgroundTransparency, statusPill.BorderSizePixel = UDim2.fromOffset(278, 8), UDim2.new(1, -366, 0, 24), THEME.control, 0.34, 0
@@ -6345,8 +6350,6 @@ local function makeSubTabBtn(parent, holder, btnMap, viewMap, key, label, idx, t
 	end)
 	return v
 end
-
-local uiRefs = {}
 
 -- 1. FARM PAGE
 do
@@ -7257,7 +7260,7 @@ do
 end
 
 -- Live Refresh & Controls
-local function updateLiveLabels()
+updateLiveLabels = function()
 	if state.updateAfkStats then state.updateAfkStats() end
 	if not (mainFrame.Visible and contentRoot.Visible) then return end
 	if state.activeTab == "Event" then
@@ -7384,6 +7387,7 @@ do
 	table.insert(state.connections, header.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then closeActiveDropdown() dragging=true dStart=i.Position sPos=mainFrame.Position end end))
 	table.insert(state.connections, UserInputService.InputChanged:Connect(function(i) if dragging and (i.UserInputType==Enum.UserInputType.MouseMovement or i.UserInputType==Enum.UserInputType.Touch) then local d=(i.Position-dStart)/math.max(mainScale.Scale,0.5) mainFrame.Position=UDim2.new(sPos.X.Scale,sPos.X.Offset+d.X,sPos.Y.Scale,sPos.Y.Offset+d.Y) end end))
 	table.insert(state.connections, UserInputService.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then dragging=false end end))
+end
 end
 
 uiRefs.rebuildBoonListUI()
