@@ -6068,11 +6068,19 @@ local function stepAutoRaidAndStage(statusLabel)
 							if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Moving to area: %s (%.1f)", tostring(areaInfo.area.Name), areaInfo.dist) end) end
 						end
 					else
-						local function hasCollidingPart(inst)
+						local function hasDoorBlockingPart(inst)
 							if not inst then return false end
-							if inst:IsA("BasePart") and inst.CanCollide then return true end
+							local function isDoorLeaf(p)
+								if not (p:IsA("BasePart") and p.CanCollide) then return false end
+								local n = p.Name:lower()
+								if n:find("porch") or n:find("floor") or n:find("carpet") or n:find("barrier") or n:find("wall") or n:find("stone") or n:find("shaft") or n:find("buttress") or n:find("underside") then
+									return false
+								end
+								return n:find("leaf") or n:find("door") or n:find("gate") or n:find("seal") or n:find("block")
+							end
+							if isDoorLeaf(inst) then return true end
 							for _, d in ipairs(inst:GetDescendants()) do
-								if d:IsA("BasePart") and d.CanCollide then return true end
+								if isDoorLeaf(d) then return true end
 							end
 							return false
 						end
@@ -6081,9 +6089,9 @@ local function stepAutoRaidAndStage(statusLabel)
 							local primary = maps and maps:FindFirstChild("primary")
 							local passages = primary and primary:FindFirstChild("Passages")
 							local bossSeal = passages and passages:FindFirstChild("BossSeal")
-							if hasCollidingPart(bossSeal) then return true end
+							if hasDoorBlockingPart(bossSeal) then return true end
 							for _, g in ipairs(CollectionService:GetTagged("DungeonBossGate")) do
-								if hasCollidingPart(g) then return true end
+								if hasDoorBlockingPart(g) then return true end
 							end
 							return false
 						end
