@@ -690,6 +690,25 @@ function state.restoreIdentity()
 	end
 end
 
+local function callAsLocalScript(fn, ...)
+	if type(fn) ~= "function" then return false end
+	local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
+	local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+	local oldId = nil
+	if type(getId) == "function" and type(setId) == "function" then
+		local okG, cur = pcall(getId)
+		if okG and type(cur) == "number" and cur > 2 then
+			oldId = cur
+			pcall(setId, 2)
+		end
+	end
+	local res = { pcall(fn, ...) }
+	if oldId then
+		pcall(setId, oldId)
+	end
+	return table.unpack(res)
+end
+
 -- Anti-AFK (Idled hook + periodic keyboard heartbeat without touching mouse)
 do
 	local function pulseAntiAfk()
@@ -1166,9 +1185,14 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemO
 			if (hrp.Position - pos).Magnitude > 14 then
 				if (workspace:GetAttribute("GamemodeId") or "") == "dungeon" and state.dungeonMoveTo then
 					local deadline = os.clock() + 8
+					local attempts = 0
 					while state.running and os.clock() < deadline do
 						local _, _, curHrp = getCharacterParts()
 						if not curHrp or (curHrp.Position - pos).Magnitude <= 12 then break end
+						if attempts >= 1 and (state._dungeonPathFailedAt or 0) > 0 and (os.clock() - state._dungeonPathFailedAt) < 1.5 then
+							break
+						end
+						attempts += 1
 						state.dungeonMoveTo(curHrp, pos)
 						task.wait(0.15)
 					end
@@ -1183,16 +1207,17 @@ local function openEligibleChests(worldFilter, allowKeyChests, statusLabel, gemO
 			-- Travel can yield long enough for a team, claimant or chest to change.
 			local ready, liveId = isChestEligible(inst, allowKeyChests)
 			if not ready or liveId ~= cid or not allowed(inst) then continue end
+			local _, _, postHrp = getCharacterParts()
 			if (workspace:GetAttribute("GamemodeId") or "") == "dungeon" then
-				local _, _, postHrp = getCharacterParts()
 				local postPos = (postHrp and findChestPosition(inst, postHrp.Position)) or pos
 				if not postHrp or not postPos or (postHrp.Position - postPos).Magnitude > 18 then
 					continue
 				end
 			end
+			local checkHrp = postHrp or hrp
 			if not eventFilter then
 				for _, pr in ipairs(inst:GetDescendants()) do if pr:IsA("ProximityPrompt") and pr.Enabled then triggerPrompt(pr) end end
-			elseif (hrp.Position - pos).Magnitude > 14 or not state.eventTeamReady() then
+			elseif not checkHrp or (checkHrp.Position - pos).Magnitude > 14 or not state.eventTeamReady() then
 				continue
 			end
 			if pcall(function() openRemote:FireServer(cid) end) then
@@ -3432,7 +3457,7 @@ local function executeFullQuestObjective(obj, statusLabel)
 			if net:FindFirstChild("Lobby_SetChosenMission") then pcall(function() net.Lobby_SetChosenMission:FireServer(mid) end) end
 			task.wait(0.25)
 			if state.eventHasPriority() then return true end
-			if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
+			if ClientLobbyService and ClientLobbyService.SetReady then callAsLocalScript(ClientLobbyService.SetReady, true)
 			elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 			if statusLabel then statusLabel.Text = "  Quest [Stage]: " .. tostring(mid) end
 			task.wait(1.0)
@@ -3642,6 +3667,7 @@ local function findUnactivatedDungeonEnemy(originPos)
 	local now = os.clock()
 	local bestM, bestPos, bestD = nil, nil, math.huge
 	for e, mdl in ECS.world:query(ECS.Components.CharacterModel):with(ECS.Components.Team):iter() do
+		if ECS.Components.Sealed and ECS.world:has(e, ECS.Components.Sealed) then continue end
 		if mdl and mdl.Parent and (blocked[mdl] or 0) <= now and ECS.TeamUtils.areEntitiesHostile(lpEnt, e) then
 			local hp = state.enemyHealth(mdl, e)
 			if hp > 0 then
@@ -3663,7 +3689,7 @@ local function findUnactivatedDungeonEnemy(originPos)
 		elseif bestD < (state._dungeonUnactDist or math.huge) - 3 then
 			state._dungeonUnactAt = now
 			state._dungeonUnactDist = bestD
-		elseif (now - (state._dungeonUnactAt or now)) >= 14.0 then
+		elseif (now - (state._dungeonUnactAt or now)) >= ((bestD <= 8) and 3.0 or 14.0) then
 			blocked[bestM] = now + 15
 			state._dungeonUnactTarget = nil
 			return nil, math.huge
@@ -3688,16 +3714,25 @@ local function findDungeonGatePrompt()
 		end
 	end
 	for _, g in ipairs(CollectionService:GetTagged("DungeonBossGate")) do
-		local pr = g:IsA("ProximityPrompt") and g or g:FindFirstChildWhichIsA("ProximityPrompt", true)
-		consider(pr, g)
+		if g:IsA("ProximityPrompt") then
+			consider(g, g)
+		else
+			for _, d in ipairs(g:GetDescendants()) do
+				if d:IsA("ProximityPrompt") then
+					consider(d, g)
+				end
+			end
+		end
 	end
 	if not bestPrompt then
 		local maps = workspace:FindFirstChild("Maps")
 		local primary = maps and maps:FindFirstChild("primary")
 		local passages = primary and primary:FindFirstChild("Passages")
 		if passages then
-			for _, p in ipairs(passages:GetChildren()) do
-				consider(p:FindFirstChildWhichIsA("ProximityPrompt", true), p)
+			for _, d in ipairs(passages:GetDescendants()) do
+				if d:IsA("ProximityPrompt") then
+					consider(d, d.Parent)
+				end
 			end
 		end
 	end
@@ -3707,24 +3742,36 @@ end
 local function getDungeonAreaCenter(area, fallbackY)
 	state._dungeonAreaCenters = state._dungeonAreaCenters or {}
 	local cached = state._dungeonAreaCenters[area]
-	if cached then return Vector3.new(cached.X, fallbackY, cached.Z) end
-	local sumX, sumZ, cnt = 0, 0, 0
+	if cached then return cached end
+	local sumX, sumY, sumZ, cnt = 0, 0, 0, 0
 	for _, d in ipairs(area:GetDescendants()) do
-		if d:IsA("BasePart") then
+		if d:IsA("BasePart") and d.CanCollide and (d.Size.Y <= 6 or (d.Size.X * d.Size.Z) >= 16) then
 			sumX += d.Position.X
+			sumY += d.Position.Y
 			sumZ += d.Position.Z
 			cnt += 1
 		end
 	end
+	if cnt == 0 then
+		for _, d in ipairs(area:GetDescendants()) do
+			if d:IsA("BasePart") then
+				sumX += d.Position.X
+				sumY += d.Position.Y
+				sumZ += d.Position.Z
+				cnt += 1
+			end
+		end
+	end
 	if cnt > 0 then
-		local c = Vector3.new(sumX / cnt, fallbackY, sumZ / cnt)
+		local c = Vector3.new(sumX / cnt, (sumY / cnt) + 3, sumZ / cnt)
 		state._dungeonAreaCenters[area] = c
 		return c
 	end
 	local p = findInstancePosition(area)
 	if p then
-		state._dungeonAreaCenters[area] = p
-		return Vector3.new(p.X, fallbackY, p.Z)
+		local c = Vector3.new(p.X, p.Y or fallbackY, p.Z)
+		state._dungeonAreaCenters[area] = c
+		return c
 	end
 	return nil
 end
@@ -3737,6 +3784,10 @@ local function findDungeonBossArenaInstance()
 	local passages = primary:FindFirstChild("Passages")
 	local bossSeal = passages and passages:FindFirstChild("BossSeal")
 	local sealPos = bossSeal and findInstancePosition(bossSeal)
+	if not sealPos then
+		local taggedGate = CollectionService:GetTagged("DungeonBossGate")[1]
+		sealPos = taggedGate and findInstancePosition(taggedGate)
+	end
 	local bestArena, bestScore = nil, math.huge
 	for _, a in ipairs(arenas:GetChildren()) do
 		if a.Name:lower():find("boss") then return a end
@@ -3779,7 +3830,8 @@ local function nextDungeonArea(originPos)
 			local folder = primary:FindFirstChild(folderName)
 			if folder then
 				for _, area in ipairs(folder:GetChildren()) do
-					if not visited[area] and area ~= bossArena and not area.Name:lower():find("boss") then
+					local isVisited = visited[area] == true or (type(visited[area]) == "number" and visited[area] > now)
+					if not isVisited and area ~= bossArena and not area.Name:lower():find("boss") then
 						local pos = getDungeonAreaCenter(area, originPos.Y)
 						if pos then
 							local dx, dz = pos.X - originPos.X, pos.Z - originPos.Z
@@ -3804,16 +3856,13 @@ local function nextDungeonArea(originPos)
 			state._dungeonAreaAt = now
 			state._dungeonAreaDist = bestDist
 		end
-		if bestDist <= 22 then
-			if (now - (state._dungeonAreaAt or now)) >= 1.2 then
-				visited[bestArea] = true
-				state._dungeonAreaTarget = nil
-				continue
-			end
-			return { area = bestArea, position = bestPos, dist = bestDist, waiting = true }
-		elseif (now - (state._dungeonAreaAt or now)) >= 12.0 then
-			-- Prevent getting stuck if a room is behind a sealed gate.
+		if bestDist <= 10 then
 			visited[bestArea] = true
+			state._dungeonAreaTarget = nil
+			continue
+		elseif (now - (state._dungeonAreaAt or now)) >= 12.0 then
+			-- Temporarily skip if a room is behind a sealed gate so it can be revisited later.
+			visited[bestArea] = now + 20
 			state._dungeonAreaTarget = nil
 			continue
 		end
@@ -4036,6 +4085,9 @@ local function findNearestInstanceEnemy(originPos, deferWeepingBud)
 	end
 	if bestM then return bestM, bestD end
 	if deferWeepingBud and budM then return budM, budD end
+	if (workspace:GetAttribute("GamemodeId") or "") == "dungeon" then
+		return nil, math.huge
+	end
 	local now = os.clock()
 	local cached = state.cachedInstanceEnemies
 	if not cached or (now - (state.lastInstanceFallbackScanAt or 0)) >= 0.6 then
@@ -4074,10 +4126,13 @@ local function engageWaveEnemy(target, statusLabel, prefix)
 	if not hrp or not target then return end
 	local tH = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart or target:FindFirstChildWhichIsA("BasePart")
 	if not tH then return end
+	state.currentTarget = target
 	local goalCF = CFrame.lookAt((tH.CFrame * CFrame.new(0, state.offsetY, state.offsetZ)).Position, tH.Position)
 	local dist = (hrp.Position - tH.Position).Magnitude
+	local xzDist = Vector3.new(hrp.Position.X - tH.Position.X, 0, hrp.Position.Z - tH.Position.Z).Magnitude
+	local effDist = math.min(dist, xzDist)
 	local isDungeon = (prefix == "[Dungeon]") or ((workspace:GetAttribute("GamemodeId") or "") == "dungeon")
-	if dist > state.engageRange then
+	if effDist > state.engageRange then
 		if isDungeon and state.dungeonMoveTo then
 			state.dungeonMoveTo(hrp, tH.Position)
 		else
@@ -4088,11 +4143,11 @@ local function engageWaveEnemy(target, statusLabel, prefix)
 		cancelActiveTween()
 		if hum then hum:MoveTo(hrp.Position) end
 	end
-	if dist <= state.engageRange or (not isDungeon and state.moveMode == "Instant") then
+	if effDist <= state.engageRange or (not isDungeon and state.moveMode == "Instant") then
 		cancelActiveTween()
 		engageEnemyModel(target, tH)
 		if state.autoAbilities and (os.clock() - state.lastAbilityTime) >= state.abilityInterval then state.lastAbilityTime = os.clock() useChampionAbilities() end
-	else
+	elseif dist <= math.max(state.engageRange, 60) then
 		engageEnemyModel(target, tH)
 	end
 	if statusLabel then pcall(function() statusLabel.Text = string.format("  %s %s (%.1f)", prefix, tostring(target and target.Name or "?"), dist or 0) end) end
@@ -4103,6 +4158,38 @@ function state.stopDungeonMove()
 	state._dungeonPathGoal = nil
 	state._dungeonPathWaypoints = nil
 	state._dungeonPathIdx = nil
+end
+
+local function isDungeonSegmentClear(fromPos, toPos, char, endMargin)
+	local totalVec = toPos - fromPos
+	local totalLen = totalVec.Magnitude
+	if totalLen <= 0.1 then return true end
+	local dir = totalVec.Unit
+	local exclude = char and { char } or {}
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = exclude
+	local curOrigin = fromPos
+	local remaining = totalLen
+	for _ = 1, 8 do
+		local hit = workspace:Raycast(curOrigin, dir * remaining, rp)
+		if not hit then return true end
+		if hit.Instance and hit.Instance.CanCollide then
+			if (hit.Position - toPos).Magnitude > (endMargin or 0) then
+				return false
+			end
+			return true
+		end
+		if hit.Instance then
+			table.insert(exclude, hit.Instance)
+			rp.FilterDescendantsInstances = exclude
+		end
+		local step = (hit.Position - curOrigin).Magnitude + 0.05
+		remaining -= step
+		if remaining <= 0.05 then return true end
+		curOrigin = hit.Position + dir * 0.05
+	end
+	return true
 end
 
 local function computeDungeonPath(startPos, targetPos, char)
@@ -4125,24 +4212,20 @@ local function computeDungeonPath(startPos, targetPos, char)
 			local raw = path:GetWaypoints()
 			if #raw > 0 then
 				-- Simplify straight segments while keeping turns and walls safe via raycast.
-				local rp = RaycastParams.new()
-				rp.FilterType = Enum.RaycastFilterType.Exclude
-				rp.FilterDescendantsInstances = char and { char } or {}
-				local pts = { raw[1].Position + Vector3.new(0, 3, 0) }
+				local pts = { raw[1].Position + Vector3.new(0, 2.5, 0) }
 				local i = 1
 				while i < #raw do
-					local anchor = raw[i].Position + Vector3.new(0, 3, 0)
+					local anchor = raw[i].Position + Vector3.new(0, 2.5, 0)
 					local furthest = i + 1
 					for j = math.min(#raw, i + 5), i + 2, -1 do
-						local cand = raw[j].Position + Vector3.new(0, 3, 0)
+						local cand = raw[j].Position + Vector3.new(0, 2.5, 0)
 						local d = cand - anchor
 						if d.Magnitude > 0.1 then
 							local side = d.Unit:Cross(Vector3.new(0, 1, 0))
 							side = (side.Magnitude > 0.01) and side.Unit or Vector3.new(1, 0, 0)
 							local clear = true
 							for _, lat in ipairs({ Vector3.zero, side * 2.2, -side * 2.2 }) do
-								local hit = workspace:Raycast(anchor + lat, d, rp)
-								if hit and hit.Instance and hit.Instance.CanCollide and (hit.Position - (cand + lat)).Magnitude > 2 then
+								if not isDungeonSegmentClear(anchor + lat, cand + lat, char, 2) then
 									clear = false
 									break
 								end
@@ -4153,7 +4236,7 @@ local function computeDungeonPath(startPos, targetPos, char)
 							end
 						end
 					end
-					table.insert(pts, raw[furthest].Position + Vector3.new(0, 3, 0))
+					table.insert(pts, raw[furthest].Position + Vector3.new(0, 2.5, 0))
 					i = furthest
 				end
 				return pts
@@ -4174,12 +4257,14 @@ function state.dungeonMoveTo(hrp, targetPos)
 				state._dungeonMoveActive = false
 				return
 			end
-			local _, curHum, curHrp = getCharacterParts()
+			local curChar, curHum, curHrp = getCharacterParts()
 			local pts = state._dungeonPathWaypoints
 			if not curHrp or not curHum or not pts or #pts == 0 then return end
 			local idx = state._dungeonPathIdx or 1
 			if idx > #pts then
 				state._dungeonMoveActive = false
+				state._dungeonPathWaypoints = nil
+				state._dungeonPathIdx = nil
 				return
 			end
 			local dest = pts[idx]
@@ -4194,11 +4279,21 @@ function state.dungeonMoveTo(hrp, targetPos)
 			state._dungeonPathIdx = idx
 			if dist <= 2.0 and idx >= #pts then
 				state._dungeonMoveActive = false
+				state._dungeonPathWaypoints = nil
+				state._dungeonPathIdx = nil
 				return
 			end
 			local speed = math.max(state.tweenSpeed or 90, 60)
 			local stepDist = math.min(dist, speed * math.clamp(dt, 0.001, 0.05))
 			local nextPos = curHrp.Position + delta.Unit * stepDist
+			if not isDungeonSegmentClear(curHrp.Position, nextPos, curChar, 0) then
+				state._dungeonMoveActive = false
+				state._dungeonPathWaypoints = nil
+				state._dungeonPathIdx = nil
+				state._dungeonPathFailedAt = os.clock()
+				curHum:MoveTo(curHrp.Position)
+				return
+			end
 			local look = Vector3.new(delta.X, 0, delta.Z)
 			curHrp.AssemblyLinearVelocity = Vector3.zero
 			curHrp.CFrame = (look.Magnitude > 0.05) and CFrame.lookAt(nextPos, nextPos + look.Unit) or CFrame.new(nextPos)
@@ -4223,12 +4318,18 @@ function state.dungeonMoveTo(hrp, targetPos)
 			state._dungeonPathWaypoints = nil
 			state._dungeonPathIdx = nil
 			state._dungeonMoveActive = false
-			hum:MoveTo(targetPos)
+			if (targetPos - hrp.Position).Magnitude <= 20 and isDungeonSegmentClear(hrp.Position, targetPos, char, 2) then
+				hum:MoveTo(targetPos)
+			else
+				hum:MoveTo(hrp.Position)
+			end
 		end
 	elseif state._dungeonPathWaypoints then
 		state._dungeonMoveActive = true
-	else
+	elseif (targetPos - hrp.Position).Magnitude <= 20 and isDungeonSegmentClear(hrp.Position, targetPos, char, 2) then
 		hum:MoveTo(targetPos)
+	else
+		hum:MoveTo(hrp.Position)
 	end
 end
 
@@ -4790,7 +4891,7 @@ end
 	end
 
 	local function leaveActiveLobbyQueue()
-		if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, false) end
+		if ClientLobbyService and ClientLobbyService.SetReady then callAsLocalScript(ClientLobbyService.SetReady, false) end
 		local net = ReplicatedStorage:FindFirstChild("Network")
 		if net then
 			local sr = net:FindFirstChild("Lobby_SetReady")
@@ -5440,7 +5541,7 @@ local function handleMatchResultsVote(statusLabel, voteOverride, postWaitSec)
 			if mrGui then
 				for _, btn in ipairs(mrGui:GetDescendants()) do
 					if btn:IsA("GuiButton") and btn.Visible then
-						local lbl = btn.Text
+						local lbl = btn:IsA("TextButton") and btn.Text or ""
 						if type(lbl) ~= "string" or lbl == "" then
 							local tl = btn:FindFirstChildWhichIsA("TextLabel", true)
 							lbl = tl and tl.Text or ""
@@ -5650,9 +5751,12 @@ function state.checkRaidWaitFromReasons(reasons, curLob)
 	return false
 end
 
-function state.warpToChampionCity(statusLabel)
-	if state.raidWaitWarped or state.eventHasPriority() then return false end
-	state.raidWaitWarped = true
+function state.warpToChampionCity(statusLabel, force)
+	if state.eventHasPriority() then return false end
+	if not force then
+		if state.raidWaitWarped then return false end
+		state.raidWaitWarped = true
+	end
 	if LocalPlayer:GetAttribute("OverworldWorldId") == "champion_city" then return false end
 	local ok = ClientHubWarpService and ClientHubWarpService.Warp and pcall(ClientHubWarpService.Warp, "Summon")
 	if not ok then
@@ -5717,6 +5821,8 @@ local function stepAutoRaidAndStage(statusLabel)
 		state._dungeonPathAt = 0
 		state._dungeonPathFailedAt = 0
 		state._dungeonVoteHandledAt = nil
+		state._dungeonChestSkipUntil = 0
+		state._dungeonChestSwapFailCount = 0
 	end
 	if gm ~= "dungeon" then
 		if state.stopDungeonMove then state.stopDungeonMove() end
@@ -5857,25 +5963,37 @@ local function stepAutoRaidAndStage(statusLabel)
 		end
 	end
 	if gm == "dungeon" and state.autoDungeon then
-		if state.dungeonAutoChests and (os.clock() - state.lastChestCheck) >= 1.5 then
+		local runOver = workspace:GetAttribute("RunOver") == true
+		local hasEligChest = state.dungeonAutoChests and state.hasEligibleChest("All", state.openKeyChests)
+		local chestCheckDue = (os.clock() - state.lastChestCheck) >= 1.5
+		if state.dungeonAutoChests and (runOver or (hasEligChest and os.clock() >= (state._dungeonChestSkipUntil or 0)) or chestCheckDue) then
 			local _, _, chestHrp = getCharacterParts()
-			local liveEnemy = (workspace:GetAttribute("RunOver") ~= true) and chestHrp and findNearestInstanceEnemy(chestHrp.Position, false)
+			local liveEnemy = (not runOver) and chestHrp and findNearestInstanceEnemy(chestHrp.Position, false)
 			if not liveEnemy then
 				state.lastChestCheck = os.clock()
-				if state.dungeonChestSwapTeam and state.hasEligibleChest("All", state.openKeyChests) then
+				if state.dungeonChestSwapTeam and hasEligChest then
 					local targetSlot = tonumber(state.dungeonLootTeamSlot) or 2
 					local prevSlot = state.getActiveTeamSlot()
-					if prevSlot and prevSlot ~= targetSlot then
+					if not state._dungeonPrevTeamSlot and prevSlot and prevSlot ~= targetSlot then
 						state._dungeonPrevTeamSlot = prevSlot
 						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Switching to 2x Loot Team #" .. tostring(targetSlot) .. "..." end) end
 						state.switchToTeamSlot(targetSlot)
 						for _ = 1, 12 do
-							if state.getActiveTeamSlot() == targetSlot or not state.running then break end
+							if (state.getActiveTeamSlot(true) or state.getActiveTeamSlot()) == targetSlot or not state.running then break end
 							task.wait(0.15)
 						end
 						if state.restoreIdentity then state.restoreIdentity() end
 					end
-					openEligibleChests("All", state.openKeyChests, statusLabel)
+					local activeSlot = state.getActiveTeamSlot(true) or state.getActiveTeamSlot()
+					if activeSlot ~= targetSlot and (state._dungeonChestSwapFailCount or 0) < 2 then
+						state._dungeonChestSwapFailCount = (state._dungeonChestSwapFailCount or 0) + 1
+						return
+					end
+					state._dungeonChestSwapFailCount = 0
+					local okOpen, openedCount = pcall(openEligibleChests, "All", state.openKeyChests, statusLabel)
+					if okOpen and (openedCount or 0) == 0 and hasEligChest then
+						state._dungeonChestSkipUntil = os.clock() + 8
+					end
 					if state._dungeonPrevTeamSlot then
 						task.wait(0.25)
 						if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Restoring Team #" .. tostring(state._dungeonPrevTeamSlot) .. "..." end) end
@@ -5888,12 +6006,15 @@ local function stepAutoRaidAndStage(statusLabel)
 						if state.restoreIdentity then state.restoreIdentity() end
 					end
 				else
-					openEligibleChests("All", state.openKeyChests, statusLabel)
+					local okOpen, openedCount = pcall(openEligibleChests, "All", state.openKeyChests, statusLabel)
+					if okOpen and (openedCount or 0) == 0 and hasEligChest then
+						state._dungeonChestSkipUntil = os.clock() + 8
+					end
 				end
 			end
 		end
 		local hadMatchResults = (state.matchResultSeenAt or 0) > 0 or (state._dungeonVoteHandledAt or 0) > 0
-		if handleMatchResultsVote(statusLabel, "lobby", 5) then
+		if handleMatchResultsVote(statusLabel, nil, 5) then
 			if state.matchVoteCastAt and state.matchVoteCastAt > 0 and state._dungeonVoteHandledAt ~= state.matchVoteCastAt then
 				state._dungeonVoteHandledAt = state.matchVoteCastAt
 				if state.afterMatchVote == "lobby" then
@@ -5915,14 +6036,14 @@ local function stepAutoRaidAndStage(statusLabel)
 					state._dungeonUnactTarget = nil
 					engageWaveEnemy(t, statusLabel, "[Dungeon]")
 				else
-					local hasChests = state.dungeonAutoChests and state.hasEligibleChest("All", state.openKeyChests)
+					local hasChests = state.dungeonAutoChests and os.clock() >= (state._dungeonChestSkipUntil or 0) and state.hasEligibleChest("All", state.openKeyChests)
 					if hasChests then
 						-- Wait for chest collection in the next chest check cycle before advancing.
 						return
 					end
 					local unactM, unactD, unactPos = findUnactivatedDungeonEnemy(hrp.Position)
 					if unactM and unactPos then
-						if unactD <= (state.engageRange or 18) then
+						if unactD <= 8 then
 							if state.stopDungeonMove then state.stopDungeonMove() end
 							local _, hum = getCharacterParts()
 							if hum then hum:MoveTo(hrp.Position) end
@@ -5946,11 +6067,31 @@ local function stepAutoRaidAndStage(statusLabel)
 							state.dungeonMoveTo(hrp, areaInfo.position)
 							if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Moving to area: %s (%.1f)", tostring(areaInfo.area.Name), areaInfo.dist) end) end
 						end
-					elseif state.dungeonAutoOpenGate then
+					else
+						local function hasCollidingPart(inst)
+							if not inst then return false end
+							if inst:IsA("BasePart") and inst.CanCollide then return true end
+							for _, d in ipairs(inst:GetDescendants()) do
+								if d:IsA("BasePart") and d.CanCollide then return true end
+							end
+							return false
+						end
+						local function isDungeonGateBlocked()
+							local maps = workspace:FindFirstChild("Maps")
+							local primary = maps and maps:FindFirstChild("primary")
+							local passages = primary and primary:FindFirstChild("Passages")
+							local bossSeal = passages and passages:FindFirstChild("BossSeal")
+							if hasCollidingPart(bossSeal) then return true end
+							for _, g in ipairs(CollectionService:GetTagged("DungeonBossGate")) do
+								if hasCollidingPart(g) then return true end
+							end
+							return false
+						end
 						local pr, pPos = findDungeonGatePrompt()
-						if pr and pPos then
+						if state.dungeonAutoOpenGate and pr and pPos then
+							local interactDist = math.clamp((pr.MaxActivationDistance or 10) - 1.5, 4, 10)
 							local dist = (hrp.Position - pPos).Magnitude
-							if dist > 14 then
+							if dist > interactDist then
 								state.dungeonMoveTo(hrp, pPos)
 								if statusLabel then pcall(function() statusLabel.Text = string.format("  [Dungeon] Moving to Boss Gate (%.1f)", dist) end) end
 							else
@@ -5967,18 +6108,35 @@ local function stepAutoRaidAndStage(statusLabel)
 										if og:IsA("RemoteEvent") then pcall(function() og:FireServer() end)
 										elseif og:IsA("RemoteFunction") then pcall(function() og:InvokeServer() end) end
 									end
+									if not pr.Enabled and not isDungeonGateBlocked() then
+										state._dungeonGateOpened = true
+									end
 								end
 								if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Opening Boss Gate..." end) end
 							end
 						else
-							state._dungeonGateOpened = true
-							local bossPos = findDungeonBossArena(hrp.Position.Y)
-							if bossPos and (Vector3.new(bossPos.X - hrp.Position.X, 0, bossPos.Z - hrp.Position.Z).Magnitude > 18) then
-								state.dungeonMoveTo(hrp, bossPos)
-								if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Entering Boss Room..." end) end
-							else
+							local gateBlocked = isDungeonGateBlocked()
+							if gateBlocked then
 								if state.stopDungeonMove then state.stopDungeonMove() end
-								if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Waiting for enemies/results..." end) end
+								local _, hum = getCharacterParts()
+								if hum then hum:MoveTo(hrp.Position) end
+								cancelActiveTween()
+								if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Waiting for Boss Gate..." end) end
+							else
+								if not (pr and pr.Enabled) then
+									state._dungeonGateOpened = true
+								end
+								local bossPos = findDungeonBossArena(hrp.Position.Y)
+								if bossPos and (Vector3.new(bossPos.X - hrp.Position.X, 0, bossPos.Z - hrp.Position.Z).Magnitude > 18) then
+									state.dungeonMoveTo(hrp, bossPos)
+									if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Entering Boss Room..." end) end
+								else
+									if state.stopDungeonMove then state.stopDungeonMove() end
+									local _, hum = getCharacterParts()
+									if hum then hum:MoveTo(hrp.Position) end
+									cancelActiveTween()
+									if statusLabel then pcall(function() statusLabel.Text = "  [Dungeon] Waiting for enemies/results..." end) end
+								end
 							end
 						end
 					end
@@ -6102,7 +6260,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				if hitWait and minWaitEnd then state.raidCooldownEnd = minWaitEnd end
 				if hitWait then
-					if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, false) end
+					if ClientLobbyService and ClientLobbyService.SetReady then callAsLocalScript(ClientLobbyService.SetReady, false) end
 					if net:FindFirstChild("Lobby_Leave") then pcall(function() net.Lobby_Leave:FireServer() end) end
 					if state.raidWaitFallbackFarm then state.warpToChampionCity(statusLabel) end
 					if statusLabel then
@@ -6112,7 +6270,7 @@ local function stepAutoRaidAndStage(statusLabel)
 					return
 				end
 				if state.eventHasPriority() then return end
-				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
+				if ClientLobbyService and ClientLobbyService.SetReady then callAsLocalScript(ClientLobbyService.SetReady, true)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = string.format("  [Raid] Queuing %s (T%d)", tostring(chosenBase), state.raidTier) end) end
 			end
@@ -6145,7 +6303,7 @@ local function stepAutoRaidAndStage(statusLabel)
 				task.wait(0.25)
 				if state.restoreIdentity then state.restoreIdentity() end
 				if state.eventHasPriority() then return end
-				if ClientLobbyService and ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true)
+				if ClientLobbyService and ClientLobbyService.SetReady then callAsLocalScript(ClientLobbyService.SetReady, true)
 				elseif net:FindFirstChild("Lobby_SetReady") then pcall(function() net.Lobby_SetReady:FireServer(true) end) end
 				if statusLabel then pcall(function() statusLabel.Text = "  [Stage] Queuing " .. tostring(mId) end) end
 			end
@@ -6192,10 +6350,12 @@ local function stepAutoRaidAndStage(statusLabel)
 				state.lastDungeonAction = os.clock()
 				recordPreRunServer()
 				local curLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
+				local chosenDungeon = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.ChosenDungeonActivity) and Fu.peek(ClientLobbyService.ChosenDungeonActivity)
 				local inDungeonLobby = type(curLob) == "table" and (
 					curLob.gamemodeId == "dungeon" or curLob.GamemodeId == "dungeon"
 					or curLob.gamemode == "dungeon" or curLob.mode == "dungeon" or curLob.kind == "dungeon"
 					or curLob.portalId == "dungeon" or curLob.dungeonId ~= nil
+					or (curLob.portal ~= nil and (curLob.portal == "dungeon" or chosenDungeon ~= nil))
 					or (type(curLob.gamemodeData) == "table" and (curLob.gamemodeData.dungeonId ~= nil or curLob.gamemodeData.dungeonRank ~= nil))
 				)
 				if curLob and not inDungeonLobby then
@@ -6205,13 +6365,27 @@ local function stepAutoRaidAndStage(statusLabel)
 				end
 				if not curLob then
 					if LocalPlayer:GetAttribute("OverworldWorldId") ~= "champion_city" and state.warpToChampionCity then
-						state.warpToChampionCity(statusLabel)
+						state.warpToChampionCity(statusLabel, true)
 						task.wait(0.8)
 					end
-					local maps = workspace:FindFirstChild("Maps")
-					local city = maps and maps:FindFirstChild("champion_city")
-					local altar = city and city:FindFirstChild("LobbyDungeonAltar")
-					local prompt = altar and altar:FindFirstChildWhichIsA("ProximityPrompt", true)
+					local prompt, altar
+					for _, inst in ipairs(CollectionService:GetTagged("DungeonPrompt")) do
+						local pr = inst:IsA("ProximityPrompt") and inst or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+						if pr then prompt = pr altar = altar or inst break end
+					end
+					if not prompt then
+						for _, inst in ipairs(CollectionService:GetTagged("DungeonAltar")) do
+							altar = inst
+							prompt = inst:IsA("ProximityPrompt") and inst or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+							if prompt then break end
+						end
+					end
+					if not prompt then
+						local maps = workspace:FindFirstChild("Maps")
+						local city = maps and maps:FindFirstChild("champion_city")
+						altar = altar or (city and city:FindFirstChild("LobbyDungeonAltar"))
+						prompt = altar and altar:FindFirstChildWhichIsA("ProximityPrompt", true)
+					end
 					local altarPos = (prompt and getPromptPosition(prompt)) or (altar and findInstancePosition(altar))
 					local _, _, hrp = getCharacterParts()
 					if hrp and altarPos and (hrp.Position - altarPos).Magnitude > 14 then
@@ -6225,13 +6399,13 @@ local function stepAutoRaidAndStage(statusLabel)
 						local m = Client:FindFirstChild("ClientDungeonSelectService", true)
 						if m then dsSvc = safeRequire(m) end
 					end
-					if dsSvc and dsSvc.Open then pcall(dsSvc.Open) end
+					if dsSvc and dsSvc.Open then callAsLocalScript(dsSvc.Open) end
 					if prompt and prompt.Enabled then triggerPrompt(prompt) end
 					task.wait(0.25)
 					local dsGui = PlayerGui and PlayerGui:FindFirstChild("DungeonSelect")
-					if dsGui then
+					if dsGui and dsGui:IsA("ScreenGui") and dsGui.Enabled then
 						local function fireBtn(btn)
-							if not btn then return false end
+							if not btn or not btn:IsA("GuiButton") then return false end
 							local fired = false
 							if getconnections then
 								pcall(function()
@@ -6242,14 +6416,14 @@ local function stepAutoRaidAndStage(statusLabel)
 							return fired
 						end
 						for _, d in ipairs(dsGui:GetDescendants()) do
-							if d:IsA("TextLabel") and d.Name == "Letter" and d.Text == dRank then
+							if d:IsA("TextLabel") and d.Visible and d.Name == "Letter" and d.Text == dRank then
 								local rBtn = d:FindFirstAncestorWhichIsA("GuiButton")
-								if rBtn then fireBtn(rBtn) task.wait(0.15) break end
+								if rBtn and rBtn.Visible then fireBtn(rBtn) task.wait(0.15) break end
 							end
 						end
 						local sd = dsGui:FindFirstChild("SelectDungeon", true)
 						local sdBtn = sd and (sd:FindFirstChild("Button") or sd:FindFirstChildWhichIsA("GuiButton", true))
-						if sdBtn then fireBtn(sdBtn) end
+						if sdBtn and sdBtn.Visible then fireBtn(sdBtn) end
 					end
 					task.wait(0.45)
 				end
@@ -6258,36 +6432,30 @@ local function stepAutoRaidAndStage(statusLabel)
 				local gd = type(liveLob) == "table" and liveLob.gamemodeData
 				if not (type(gd) == "table" and gd.dungeonId == dId and gd.dungeonRank == dRank) then
 					if ClientLobbyService and ClientLobbyService.SetChosenDungeon then
-						pcall(ClientLobbyService.SetChosenDungeon, dId, dRank)
+						callAsLocalScript(ClientLobbyService.SetChosenDungeon, dId, dRank)
 					end
 					if net:FindFirstChild("Lobby_SetChosenDungeon") then
 						pcall(function() net.Lobby_SetChosenDungeon:FireServer(dId, dRank) end)
 					end
 					task.wait(0.25)
+					liveLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
 				end
 				if state.restoreIdentity then state.restoreIdentity() end
 				if state.eventHasPriority() then return end
-				if ClientLobbyService then
-					if ClientLobbyService.SetReady then pcall(ClientLobbyService.SetReady, true) end
-					for k, fn in pairs(ClientLobbyService) do
-						if type(fn) == "function" then
-							local kl = tostring(k):lower()
-							if kl:find("start") or kl:find("launch") then
-								pcall(fn)
-							end
-						end
+				local psw = PlayerGui and PlayerGui:FindFirstChild("PartyStartWarning")
+				local startingWarn = psw and psw:IsA("ScreenGui") and psw.Enabled
+				local toggledReady = false
+				if ClientLobbyService and ClientLobbyService.ToggleReady and type(liveLob) == "table" then
+					if liveLob.state == "selecting" and not liveLob.ready_block_reason and not startingWarn and (os.clock() - (state._dungeonReadyAt or 0)) >= 10 then
+						toggledReady = callAsLocalScript(ClientLobbyService.ToggleReady)
+						if toggledReady then state._dungeonReadyAt = os.clock() end
+						if state.restoreIdentity then state.restoreIdentity() end
+						task.wait(0.2)
+						liveLob = (Fu and Fu.peek and ClientLobbyService and ClientLobbyService.CurrentLobby) and Fu.peek(ClientLobbyService.CurrentLobby)
 					end
 				end
-				for _, r in ipairs(net:GetChildren()) do
-					local rn = r.Name:lower()
-					if rn == "lobby_setready" then
-						if r:IsA("RemoteEvent") then pcall(function() r:FireServer(true) end) end
-					elseif (rn:find("^lobby_") or rn:find("^dungeon_")) and (rn:find("start") or rn:find("launch") or rn:find("begin")) then
-						if r:IsA("RemoteEvent") then pcall(function() r:FireServer() end)
-						elseif r:IsA("RemoteFunction") then pcall(function() r:InvokeServer() end) end
-					end
-				end
-				if PlayerGui then
+				local stillSelecting = type(liveLob) == "table" and liveLob.state == "selecting"
+				if PlayerGui and not toggledReady and not startingWarn and (os.clock() - (state._dungeonReadyAt or 0)) >= 10 and (not (ClientLobbyService and ClientLobbyService.ToggleReady) or type(liveLob) ~= "table" or (stillSelecting and not liveLob.ready_block_reason)) then
 					local function triggerGuiBtn(btn)
 						if not btn or not btn:IsA("GuiButton") then return false end
 						clickGuiButton(btn)
@@ -6308,10 +6476,10 @@ local function stepAutoRaidAndStage(statusLabel)
 						return true
 					end
 					for _, gui in ipairs(PlayerGui:GetChildren()) do
-						if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "ACXStudio" and gui.Name ~= "ZckHub" and gui.Name ~= "DungeonSelect" then
+						if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= EXISTING_GUI_NAME and gui.Name ~= "ZckHub" and gui.Name ~= "DungeonSelect" then
 							local clickedStart = false
 							for _, d in ipairs(gui:GetDescendants()) do
-								if (d:IsA("GuiButton") or d:IsA("TextLabel")) and d.Visible then
+								if (d:IsA("TextButton") or d:IsA("TextLabel")) and d.Visible then
 									local txt = d.Text
 									local low = type(txt) == "string" and txt:lower():gsub("<[^>]+>", ""):gsub("^%s+", ""):gsub("%s+$", "") or ""
 									if low == "start" or low == "start dungeon" then
